@@ -160,6 +160,31 @@ for val in 0.1 0.2 0.3 0.4 0.5; do
 done
 ```
 
+### Faust Integration
+
+```bash
+# Compile DSP to executable
+faust2sndfile myeffect.dsp
+
+# Check available parameters
+./myeffect
+# Output: [ -group-param 0..1 ] ... infile outfile
+
+# Process audio with parameters
+./myeffect -gain-drive 0.7 -eq-freq 800 input.wav output.wav
+
+# Spectral comparison across parameter sweep
+for val in 0.3 0.5 0.7 0.9; do
+  ./myeffect -gain-tight $val input.wav /tmp/out_$val.wav
+  julia dipstik.jl /tmp/out_$val.wav --json | \
+    jq '{tight: '$val', centroid: .frequency_domain.spectral_centroid}'
+done
+
+# Compare input vs output spectral balance
+julia dipstik.jl input.wav --json | jq '.frequency_domain.top_peaks[:3]'
+julia dipstik.jl output.wav --json | jq '.frequency_domain.top_peaks[:3]'
+```
+
 ## Integration
 
 Copy `dipstik.jl` to your project's test directory.
