@@ -39,10 +39,11 @@
 #   --assert-no-dc=0.01     DC offset below threshold
 #   --assert-no-clip        No clipping
 #   --assert-rms=MIN:MAX    RMS level in range (linear, for silence checks)
+#   --assert-centroid=A:B   Spectral centroid in range (Hz)
 #
-# Reference comparison:
+# Reference comparison (time, level, centroid, and top-peak presence):
 #   --reference=file.wav    Compare against reference file
-#   --tolerance=10          Max % deviation, time metrics (default: 10)
+#   --tolerance=10          Max % deviation, time metrics + centroid (default: 10)
 #   --tolerance-db=1        Max dB deviation, level metrics (default: 1)
 #
 # Comparison mode:
@@ -87,6 +88,7 @@ function parse_args(args)
         :assert_no_dc => nothing,
         :assert_no_clip => false,
         :assert_rms => nothing,
+        :assert_centroid => nothing,
         # Per-partial tracking (STFT)
         :partials => false,
         :assert_partial_decay => Tuple{Float64,Float64,Float64}[],  # (freq, min_ms, max_ms)
@@ -147,6 +149,9 @@ function parse_args(args)
         elseif startswith(arg, "--assert-rms=")
             parts = split(arg[14:end], ":")
             opts[:assert_rms] = (parse(Float64, parts[1]), parse(Float64, parts[2]))
+        elseif startswith(arg, "--assert-centroid=")
+            parts = split(arg[19:end], ":")
+            opts[:assert_centroid] = (parse(Float64, parts[1]), parse(Float64, parts[2]))
         elseif arg == "--partials"
             opts[:partials] = true
         elseif startswith(arg, "--assert-partial-decay=")
@@ -615,7 +620,7 @@ function verify_frequencies(expected_freqs, peak_freqs, peak_mags, max_mag; tole
     return results
 end
 
-function check_assertions(opts, time_results, freq_verification, stft_results)
+function check_assertions(opts, time_results, freq_results, freq_verification, stft_results)
     failures = []
 
     # Strict frequency check
@@ -692,6 +697,15 @@ function check_assertions(opts, time_results, freq_verification, stft_results)
         end
     end
 
+    # Absolute brightness check: spectral centroid must sit in [min,max] Hz.
+    if opts[:assert_centroid] !== nothing
+        min_c, max_c = opts[:assert_centroid]
+        actual = freq_results["spectral_centroid"]
+        if actual < min_c || actual > max_c
+            push!(failures, (assertion="assert_centroid", expected=(min_c,max_c), actual=actual, message=@sprintf("centroid %.0fHz not in %.0f:%.0f", actual, min_c, max_c)))
+        end
+    end
+
     # Per-partial decay: each tracked partial must decay within [min,max] ms.
     partials = get(stft_results, "partials", [])
     for (f, min_d, max_d) in opts[:assert_partial_decay]
@@ -714,7 +728,7 @@ function check_assertions(opts, time_results, freq_verification, stft_results)
     return failures
 end
 
-function check_reference(opts, time_results)
+function check_reference(opts, time_results, freq_results)
     failures = []
 
     if opts[:reference] === nothing
@@ -761,6 +775,42 @@ function check_reference(opts, time_results)
                     expected = expected,
                     actual = actual,
                     message = @sprintf("%s: %.1fdB vs ref %.1fdB (%.1fdB diff)", name, actual, expected, db_diff)
+                ))
+            end
+        end
+    end
+
+    # Spectral regression: time/level checks alone would pass a pitch-shifted or
+    # rebalanced output, so also require the reference's loudest partials to still
+    # be present (within --freq-tol) and overall brightness (centroid) to be close.
+    ref_attack = max(1, Int(round(ref_time["attack_time_ms"] * ref_sr / 1000)))
+    ref_freq = analyze_frequency_domain(ref_samples, ref_sr, max_freq=opts[:max_freq], attack_idx=ref_attack)
+
+    rc = ref_freq["spectral_centroid"]
+    ac = freq_results["spectral_centroid"]
+    if rc > 0
+        pct = abs(ac - rc) / rc * 100
+        if pct > opts[:tolerance]
+            push!(failures, (
+                assertion = "reference",
+                expected = rc,
+                actual = ac,
+                message = @sprintf("centroid: %.0fHz vs ref %.0fHz (%.0f%% diff)", ac, rc, pct)
+            ))
+        end
+    end
+
+    ref_peaks = ref_freq["peak_freqs"]
+    if !isempty(ref_peaks)
+        order = sortperm(ref_freq["peak_mags"], rev=true)
+        for pf in ref_peaks[order[1:min(3, length(order))]]
+            _, _, d = find_nearest_peak(pf, freq_results["peak_freqs"], freq_results["peak_mags"], threshold=opts[:freq_tol])
+            if !isfinite(d)
+                push!(failures, (
+                    assertion = "reference",
+                    expected = pf,
+                    actual = nothing,
+                    message = @sprintf("peak %.0fHz present in ref, missing in output", pf)
                 ))
             end
         end
@@ -1077,10 +1127,11 @@ Assertions:
   --assert-no-dc=0.01  Max DC offset
   --assert-no-clip     No clipping
   --assert-rms=a:b     RMS level range (linear)
+  --assert-centroid=a:b  Spectral centroid range (Hz)
 
 Reference:
-  --reference=ref.wav  Compare to reference
-  --tolerance=10       Max % deviation (time metrics)
+  --reference=ref.wav  Compare to reference (time, level, centroid, top peaks)
+  --tolerance=10       Max % deviation (time metrics + centroid)
   --tolerance-db=1     Max dB deviation (level metrics)
 
 Compare:
@@ -1156,11 +1207,11 @@ Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail), 2=usage error""")
     end
 
     problems = detect_problems(time_results, opts)
-    failures = check_assertions(opts, time_results, freq_verification, stft_results)
+    failures = check_assertions(opts, time_results, freq_results, freq_verification, stft_results)
 
     # Reference comparison
     ref_failures = try
-        check_reference(opts, time_results)
+        check_reference(opts, time_results, freq_results)
     catch e
         println(stderr, "Error: " * (e isa ErrorException ? e.msg : sprint(showerror, e)))
         return 1

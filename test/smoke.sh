@@ -42,6 +42,13 @@ check "partial 540 fast decay"         0 $DIP test/partials.f32 --f32 --assert-p
 check "partial 800 slow decay"         0 $DIP test/partials.f32 --f32 --assert-partial-decay=800:150:1000
 # 540 asserted to decay slowly -> should FAIL
 check "partial 540 not slow (fails)"   1 $DIP test/partials.f32 --f32 --assert-partial-decay=540:300:900
+# Spectral centroid: 440 Hz sine is narrowband, centroid sits near 440
+check "centroid in band"               0 $DIP test/sine_440.f32 --f32 --assert-centroid=300:700
+check "centroid out of band (fails)"   1 $DIP test/sine_440.f32 --f32 --assert-centroid=2000:5000
+# Reference: identical file matches (time, level, centroid, peaks)
+check "reference self matches"         0 $DIP test/sine_440w.wav --reference=test/sine_440w.wav
+# Reference spectral: 440 vs 880 differ in peaks/centroid -> FAIL
+check "reference spectral mismatch"    1 $DIP test/sine_440w.wav --reference=test/sine_880w.wav
 
 echo "----"
 echo "$pass passed, $fail failed"

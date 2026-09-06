@@ -1,9 +1,11 @@
 #!/usr/bin/env julia
-# Generate raw-f32 test fixtures for the smoke test. Mono, 44100 Hz.
+# Generate test fixtures for the smoke test. Mono, 44100 Hz.
+using WAV
 const SR = 44100
 dir = @__DIR__
 
 writef32(name, samples) = write(joinpath(dir, name), Vector{Float32}(samples))
+writewav(name, samples) = wavwrite(Float64.(samples), joinpath(dir, name), Fs=SR)
 
 t(n) = (0:n-1) ./ SR
 n_half = SR ÷ 2                       # 0.5 s
@@ -24,5 +26,9 @@ tt = t(n_one)
 fast = 0.5 .* exp.(-tt ./ 0.05) .* sin.(2π * 540 .* tt)
 slow = 0.5 .* exp.(-tt ./ 0.40) .* sin.(2π * 800 .* tt)
 writef32("partials.f32", fast .+ slow)
+
+# WAV fixtures for reference-comparison tests (--reference reads WAV).
+writewav("sine_440w.wav", 0.5 .* sin.(2π * 440 .* t(n_half)))
+writewav("sine_880w.wav", 0.5 .* sin.(2π * 880 .* t(n_half)))
 
 println("wrote fixtures to $dir")

@@ -92,17 +92,27 @@ runs an STFT and measures each target frequency's decay independently — useful
 | `--assert-no-dc=N` | DC offset exceeds threshold |
 | `--assert-no-clip` | Any clipping detected |
 | `--assert-rms=a:b` | RMS outside range (linear) |
+| `--assert-centroid=a:b` | Spectral centroid outside range (Hz) — brightness check |
 
 ### Reference Comparison
 
 | Option | Description |
 |--------|-------------|
-| `--reference=file` | Compare against golden reference |
-| `--tolerance=N` | Max % deviation for time metrics — decay/end (default: 10) |
+| `--reference=file` | Compare against golden reference (WAV) |
+| `--tolerance=N` | Max % deviation for time metrics + centroid (default: 10) |
 | `--tolerance-db=N` | Max dB deviation for level metrics — peak/rms (default: 1) |
 
-Level metrics compare by absolute dB, not percent: percent-of-a-dB-value is
-meaningless (it false-fails near 0 dBFS and is far too loose near −40 dB).
+The reference check compares four things, so a regression can't slip through by
+matching only envelope and loudness:
+
+- **time** — decay/end (percent, `--tolerance`)
+- **level** — peak/rms (absolute dB, `--tolerance-db`; percent-of-a-dB is
+  meaningless — it false-fails near 0 dBFS and is far too loose near −40 dB)
+- **brightness** — spectral centroid (percent, `--tolerance`)
+- **spectral content** — the reference's loudest partials must still appear in
+  the output within `--freq-tol`, so a pitch-shift or missing harmonic fails
+
+Reference files are read as WAV.
 
 ## Auto-Detected Problems
 
