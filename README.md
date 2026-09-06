@@ -37,7 +37,7 @@ WARN: 803Hz 542Hz decay=44ms end=429ms peak=-5.9dB [dc_offset]
 FAIL: missing 540Hz, end 892ms not in 400:500
 ```
 
-**Exit codes**: 0 = PASS, 1 = FAIL
+**Exit codes**: 0 = PASS, 1 = FAIL, 2 = usage error (unknown flag / bad argument)
 
 ## Options
 
@@ -61,6 +61,27 @@ FAIL: missing 540Hz, end 892ms not in 400:500
 | `--strict` | Fail if frequencies missing |
 | `--freq-tol=N` | Tolerance in Hz (default: 30) |
 
+A single FFT at onset tells you *which* frequencies are present; `--strict` fails
+if any expected frequency is missing — including when the output is silent, DC, or
+noise (a dead oscillator does not pass).
+
+### Per-Partial Tracking
+
+A single onset FFT can't tell you how each partial *evolves*. Per-partial tracking
+runs an STFT and measures each target frequency's decay independently — useful for
+"does the fundamental ring while the upper partial dies?" checks.
+
+| Option | Description |
+|--------|-------------|
+| `--partials` | Report per-partial decay for each `--freqs` target (adds `partial_tracking` to JSON) |
+| `--assert-partial-decay=f:a:b` | Fail unless frequency `f` decays within `a:b` ms |
+
+```bash
+# fundamental should ring (slow), upper partial should die fast
+./render | julia dipstik.jl - --f32 \
+  --assert-partial-decay=540:150:900 --assert-partial-decay=1080:5:120
+```
+
 ### Assertions
 
 | Option | Fails when |
@@ -77,7 +98,11 @@ FAIL: missing 540Hz, end 892ms not in 400:500
 | Option | Description |
 |--------|-------------|
 | `--reference=file` | Compare against golden reference |
-| `--tolerance=N` | Max % deviation (default: 10) |
+| `--tolerance=N` | Max % deviation for time metrics — decay/end (default: 10) |
+| `--tolerance-db=N` | Max dB deviation for level metrics — peak/rms (default: 1) |
+
+Level metrics compare by absolute dB, not percent: percent-of-a-dB-value is
+meaningless (it false-fails near 0 dBFS and is far too loose near −40 dB).
 
 ## Auto-Detected Problems
 
@@ -90,33 +115,98 @@ FAIL: missing 540Hz, end 892ms not in 400:500
 
 ## JSON Schema (v1.0)
 
-All fields always present. Values may be `null`.
+All fields are always present (arrays may be empty). Values may be `null` (e.g.
+`score` is `null` without `--score`; `ffmpeg` is `null` without `--ffmpeg`;
+`decay_time_ms`/`signal_end_ms` are `null` when no decay/end is detected; a
+`NOT_FOUND` frequency has `null` `found_hz`/`diff_hz`/`mag_db`). `partial_tracking`
+is an empty array unless `--partials`/`--assert-partial-decay` is used.
 
 ```json
 {
-  "schema_version": "1.0",
   "status": "PASS",
-  "score": 0.95,
-  "summary": "OK: ...",
+  "schema_version": "1.0",
+  "file": "output.wav",
+  "summary": "OK: 131Hz(+0.0dB) 261Hz(-6.8dB) peak=-0.4dB",
+  "score": 0.989637,
+  "ffmpeg": null,
   "time_domain": {
-    "peak_db": -5.9,
-    "decay_time_ms": 44,
-    "signal_end_ms": 429,
-    "dc_offset": 0.0,
-    "n_clipped": 0,
-    "rms": 0.023
+    "peak_db": -0.428983,
+    "peak_amplitude": -0.951811,
+    "peak_time_ms": 4.12698,
+    "attack_time_ms": 0.657596,
+    "decay_time_ms": null,
+    "signal_end_ms": null,
+    "rms": 0.177114,
+    "rms_db": -15.0349,
+    "dc_offset": 6.39159e-06,
+    "n_clipped": 0
   },
   "frequency_domain": {
-    "spectral_centroid": 1018,
-    "top_peaks": [{"freq_hz": 803, "mag_db": 0}]
+    "spectral_centroid": 1023.83,
+    "top_peaks": [
+      {"freq_hz": 130.545, "mag_db": 0},
+      {"freq_hz": 261.09,  "mag_db": -6.75442}
+    ]
   },
   "frequency_verification": [
-    {"expected_hz": 540, "found_hz": 542, "status": "FOUND"}
+    {"expected_hz": 131, "found_hz": 130.545, "diff_hz": 0.454956, "mag_db": 0, "status": "FOUND"},
+    {"expected_hz": 999, "found_hz": null,    "diff_hz": null,     "mag_db": null, "status": "NOT_FOUND"}
   ],
-  "problems": [],
-  "assertion_failures": []
+  "partial_tracking": [
+    {"freq_hz": 540, "present": true, "peak_time_ms": 12, "decay_time_ms": 116},
+    {"freq_hz": 800, "present": true, "peak_time_ms": 12, "decay_time_ms": 923}
+  ],
+  "problems": [
+    {"type": "dc_offset", "message": "DC offset: 0.0203", "diagnostic": "check highpass filter or integration"}
+  ],
+  "assertion_failures": [
+    {"assertion": "assert_peak", "expected": [-60, -40], "actual": -0.428983, "message": "peak -0.4dB not in -60:-40"}
+  ]
 }
 ```
+
+### Field reference
+
+**Top level**
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `status` | string | `"PASS"` \| `"WARN"` \| `"FAIL"` |
+| `schema_version` | string | `"1.0"` |
+| `file` | string | Input path, or `"-"` for stdin |
+| `summary` | string | The one-line human summary |
+| `score` | number \| null | Quality 0.0–1.0; `null` unless `--score` |
+| `ffmpeg` | object \| null | Cross-validation; `null` unless `--ffmpeg` |
+
+**`time_domain`**
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `peak_db` | number | Peak level, dBFS |
+| `peak_amplitude` | number | Peak sample value, linear (signed) |
+| `peak_time_ms` | number | Time of the peak sample |
+| `attack_time_ms` | number | Onset — first sample above 1% of the peak |
+| `decay_time_ms` | number \| null | Time from envelope peak to −20 dB; `null` if never reached |
+| `signal_end_ms` | number \| null | Absolute time (from file start) the signal falls below −60 dB; `null` if never |
+| `rms` | number | RMS, linear |
+| `rms_db` | number | RMS, dBFS |
+| `dc_offset` | number | Mean sample offset |
+| `n_clipped` | integer | Count of clipped samples |
+
+**`frequency_domain`**
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `spectral_centroid` | number | Hz |
+| `top_peaks[]` | array | `{ "freq_hz": number, "mag_db": number }`, loudest first |
+
+**`frequency_verification[]`** (present when `--freqs` given) — `{ "expected_hz", "found_hz", "diff_hz", "mag_db", "status" }`, where `found_hz`/`diff_hz`/`mag_db` are `null` for `NOT_FOUND`.
+
+**`partial_tracking[]`** (populated only with `--partials` / `--assert-partial-decay`, empty otherwise) — `{ "freq_hz", "present", "peak_time_ms", "decay_time_ms" }`. `decay_time_ms` is `null` if the partial never decays below −20 dB from its own peak; `present` is `false` if the frequency has no energy.
+
+**`problems[]`** — `{ "type", "message", "diagnostic" }`, auto-detected audio smells.
+
+**`assertion_failures[]`** — `{ "assertion", "expected", "actual", "message" }`, one per failed assertion (`actual` may be `null`, e.g. a missing frequency).
 
 ### Enums
 
@@ -223,6 +313,15 @@ Copy `AGENTS.md` alongside the tool. This tells agents **how to reason** about a
 Key difference:
 - `README.md` = Reference documentation (what flags exist)
 - `AGENTS.md` = Reasoning instructions (when to use, how to interpret)
+
+## Testing
+
+dipstik is a test oracle, so it has its own smoke test. It synthesizes fixtures
+(sine, silence, clipped, multi-partial decay) and checks status/exit codes:
+
+```bash
+./test/smoke.sh
+```
 
 ## License
 

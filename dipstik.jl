@@ -28,6 +28,10 @@
 #   --strict              Fail if --freqs not found (exit 1)
 #   --freq-tol=30         Frequency tolerance in Hz (default: 30)
 #
+# Per-partial tracking (STFT):
+#   --partials                     Report per-partial decay for each --freqs target
+#   --assert-partial-decay=f:a:b   Assert frequency f decays within a:b ms
+#
 # Assertions (exit 1 on failure):
 #   --assert-decay=50:200   Decay time in range (ms)
 #   --assert-end=400:500    Signal end time in range (ms)
@@ -38,7 +42,8 @@
 #
 # Reference comparison:
 #   --reference=file.wav    Compare against reference file
-#   --tolerance=10          Max % deviation from reference (default: 10)
+#   --tolerance=10          Max % deviation, time metrics (default: 10)
+#   --tolerance-db=1        Max dB deviation, level metrics (default: 1)
 #
 # Comparison mode:
 #   --compare <file1> <file2>   Compare two files
@@ -48,6 +53,13 @@ using FFTW
 using Statistics
 using Printf
 
+# Shared thresholds (single source of truth so WARN text and JSON never disagree)
+const CLIP_THRESHOLD  = 0.999   # |sample| at/above this counts as clipped
+const DC_THRESHOLD    = 0.01    # |mean| above this flags a DC-offset problem
+const SILENCE_RMS     = 0.001   # RMS below this counts as silence
+const DEFAULT_FREQ_TOL = 30.0   # Hz, default --freq-tol
+const ANALYSIS_WINDOW_S = 0.5   # seconds of audio (from attack) used for spectral analysis
+
 function parse_args(args)
     opts = Dict(
         :file => nothing,
@@ -55,11 +67,10 @@ function parse_args(args)
         :compare => false,
         :freqs => Float64[],
         :strict => false,
-        :freq_tol => 30.0,
+        :freq_tol => DEFAULT_FREQ_TOL,
         :decay_db => -20.0,
         :end_db => -60.0,
         :max_freq => 5000.0,
-        :stft => false,
         :json => false,
         :verbose => false,
         :ffmpeg => false,
@@ -76,9 +87,13 @@ function parse_args(args)
         :assert_no_dc => nothing,
         :assert_no_clip => false,
         :assert_rms => nothing,
+        # Per-partial tracking (STFT)
+        :partials => false,
+        :assert_partial_decay => Tuple{Float64,Float64,Float64}[],  # (freq, min_ms, max_ms)
         # Reference
         :reference => nothing,
-        :tolerance => 10.0
+        :tolerance => 10.0,
+        :tolerance_db => 1.0
     )
 
     i = 1
@@ -96,8 +111,6 @@ function parse_args(args)
             opts[:end_db] = parse(Float64, arg[10:end])
         elseif startswith(arg, "--max-freq=")
             opts[:max_freq] = parse(Float64, arg[12:end])
-        elseif arg == "--stft"
-            opts[:stft] = true
         elseif arg == "--json"
             opts[:json] = true
         elseif arg == "--verbose"
@@ -134,8 +147,17 @@ function parse_args(args)
         elseif startswith(arg, "--assert-rms=")
             parts = split(arg[14:end], ":")
             opts[:assert_rms] = (parse(Float64, parts[1]), parse(Float64, parts[2]))
+        elseif arg == "--partials"
+            opts[:partials] = true
+        elseif startswith(arg, "--assert-partial-decay=")
+            parts = split(arg[24:end], ":")
+            length(parts) == 3 || error("--assert-partial-decay expects freq:min_ms:max_ms")
+            push!(opts[:assert_partial_decay],
+                  (parse(Float64, parts[1]), parse(Float64, parts[2]), parse(Float64, parts[3])))
         elseif startswith(arg, "--reference=")
             opts[:reference] = arg[13:end]
+        elseif startswith(arg, "--tolerance-db=")
+            opts[:tolerance_db] = parse(Float64, arg[16:end])
         elseif startswith(arg, "--tolerance=")
             opts[:tolerance] = parse(Float64, arg[13:end])
         elseif !startswith(arg, "-") || arg == "-"
@@ -144,6 +166,11 @@ function parse_args(args)
             elseif opts[:file2] === nothing
                 opts[:file2] = arg
             end
+        else
+            # Unrecognized flag: fail loudly rather than silently ignore it.
+            # An assertion tool must never "pass" because a typo'd flag did nothing.
+            println(stderr, "Error: unknown option: $arg")
+            exit(2)
         end
         i += 1
     end
@@ -151,26 +178,46 @@ function parse_args(args)
     return opts
 end
 
+# Decode raw little-endian f32 bytes into Float64 samples, with clear errors
+# instead of a bare reinterpret/parse stack trace on empty or truncated input.
+function decode_f32(data)
+    if isempty(data)
+        error("empty input (no samples)")
+    elseif length(data) % 4 != 0
+        error("f32 input is $(length(data)) bytes, not a multiple of 4 (truncated?)")
+    end
+    return Float64.(reinterpret(Float32, data))
+end
+
+# Load samples from a path (WAV or raw f32). Shared by the main input and
+# --compare so both paths get the same existence checks and f32 semantics.
+function load_path(path, opts)
+    if !isfile(path)
+        error("file not found: $path")
+    end
+    if opts[:f32]
+        return decode_f32(read(path)), opts[:sr]
+    end
+    samples, sr = wavread(path)
+    if isempty(samples)
+        error("empty WAV file: $path")
+    end
+    return vec(Float64.(samples[:, 1])), sr
+end
+
 # Load audio from file or stdin
 function load_audio(opts)
     if opts[:file] == "-"
-        # Read from stdin
         if !opts[:f32]
-            error("Stdin requires --f32 flag")
+            error("stdin requires --f32 flag")
         end
-        data = read(stdin)
-        samples = reinterpret(Float32, data)
-        return Float64.(samples), opts[:sr]
-    elseif opts[:f32]
-        # Raw f32 file
-        data = read(opts[:file])
-        samples = reinterpret(Float32, data)
-        return Float64.(samples), opts[:sr]
-    else
-        # WAV file
-        samples, sr = wavread(opts[:file])
-        return vec(Float64.(samples[:, 1])), sr
+        # Bounded read: never buffer more than one sample past --max-duration, so a
+        # runaway/never-closing renderer trips the duration check below instead of
+        # exhausting memory. cap_bytes is a multiple of 4 to keep frames aligned.
+        cap_bytes = (floor(Int, opts[:max_duration] * opts[:sr]) + 1) * 4
+        return decode_f32(read(stdin, cap_bytes)), opts[:sr]
     end
+    return load_path(opts[:file], opts)
 end
 
 function find_peaks(x; threshold_ratio=0.1, min_distance=5)
@@ -183,7 +230,10 @@ function find_peaks(x; threshold_ratio=0.1, min_distance=5)
         if x[i] > peak_thresh
             is_peak = true
             for j in (i - min_distance):(i + min_distance)
-                if j != i && x[j] >= x[i]
+                # Reject only if a neighbor is strictly higher, or an equal neighbor
+                # sits to the left — so a flat plateau yields its first sample as the
+                # peak instead of being dropped entirely.
+                if j != i && (x[j] > x[i] || (x[j] == x[i] && j < i))
                     is_peak = false
                     break
                 end
@@ -208,11 +258,13 @@ function find_nearest_peak(target, peak_freqs, peak_mags; threshold=30)
     return nothing, nothing, Inf
 end
 
-function detect_problems(samples, sr, time_results, freq_results, opts)
+# Derive WARN-level "problems" from the already-computed time-domain metrics, so
+# these numbers can never drift from what analyze_time_domain / the JSON report.
+function detect_problems(time_results, opts)
     problems = []
 
-    dc_offset = mean(samples)
-    if abs(dc_offset) > 0.01
+    dc_offset = time_results["dc_offset"]
+    if abs(dc_offset) > DC_THRESHOLD
         push!(problems, (
             type = "dc_offset",
             value = dc_offset,
@@ -221,7 +273,7 @@ function detect_problems(samples, sr, time_results, freq_results, opts)
         ))
     end
 
-    n_clipped = count(x -> abs(x) >= 0.999, samples)
+    n_clipped = time_results["n_clipped"]
     if n_clipped > 0
         push!(problems, (
             type = "clipping",
@@ -231,9 +283,9 @@ function detect_problems(samples, sr, time_results, freq_results, opts)
         ))
     end
 
-    rms = sqrt(mean(samples .^ 2))
+    rms = time_results["rms"]
     # Don't flag silence as a problem when --expect-silence is set
-    if rms < 0.001 && !opts[:expect_silence]
+    if rms < SILENCE_RMS && !opts[:expect_silence]
         push!(problems, (
             type = "silence",
             value = rms,
@@ -255,7 +307,7 @@ function detect_problems(samples, sr, time_results, freq_results, opts)
 end
 
 # Calculate quality score (0.0-1.0) for agent optimization loops
-function calculate_score(time_results, freq_results, freq_verification, problems, failures, opts)
+function calculate_score(time_results, freq_verification, problems, failures, opts)
     score = 1.0
 
     # Penalties for failures (major impact)
@@ -309,7 +361,7 @@ function analyze_time_domain(samples, sr; decay_db=-20, end_db=-60)
     results["rms"] = sqrt(mean(samples .^ 2))
     results["rms_db"] = results["rms"] > 0 ? 20 * log10(results["rms"]) : -Inf
     results["crest_factor"] = results["rms"] > 0 ? maximum(abs.(samples)) / results["rms"] : 0
-    results["n_clipped"] = count(x -> abs(x) >= 0.999, samples)
+    results["n_clipped"] = count(x -> abs(x) >= CLIP_THRESHOLD, samples)
 
     threshold = 0.01 * maximum(abs.(samples))
     attack_idx = findfirst(x -> abs(x) > threshold, samples)
@@ -361,7 +413,7 @@ function analyze_frequency_domain(samples, sr; max_freq=5000, attack_idx=1)
     n_samples = length(samples)
 
     active_start = max(1, attack_idx - 100)
-    active_end = min(n_samples, attack_idx + Int(round(sr * 0.5)))
+    active_end = min(n_samples, attack_idx + Int(round(sr * ANALYSIS_WINDOW_S)))
     active_samples = samples[active_start:active_end]
 
     nfft = max(8192, nextpow(2, length(active_samples)))
@@ -371,7 +423,9 @@ function analyze_frequency_domain(samples, sr; max_freq=5000, attack_idx=1)
     spectrum = abs.(fft(padded))
     freqs = (0:nfft-1) * sr / nfft
 
-    freq_mask = freqs .< max_freq
+    # Clamp to Nyquist so a --max-freq above sr/2 can't admit negative-frequency
+    # mirror bins (which would show up as phantom peaks).
+    freq_mask = freqs .< min(max_freq, sr / 2)
     spectrum_pos = spectrum[freq_mask]
     freqs_pos = freqs[freq_mask]
 
@@ -404,54 +458,74 @@ function analyze_frequency_domain(samples, sr; max_freq=5000, attack_idx=1)
     return results
 end
 
-function analyze_stft(samples, sr; attack_idx=1, freqs_to_track=Float64[])
+# Track how each requested partial evolves over time. A single FFT at onset
+# (analyze_frequency_domain) tells you *which* frequencies are present; this
+# tells you how each one *decays*, which is the interesting question for
+# drum/synth work ("does the 540Hz fundamental ring while the 800Hz partial
+# dies?"). For each target frequency we extract its magnitude envelope across
+# STFT frames and measure a per-partial decay time relative to that partial's
+# own peak.
+function analyze_stft(samples, sr; attack_idx=1, freqs_to_track=Float64[], decay_db=-20.0)
     results = Dict{String,Any}()
-    n_samples = length(samples)
+    results["partials"] = []
+    isempty(freqs_to_track) && return results
 
+    # Track over the whole tail from attack onward — decay routinely extends
+    # past the 0.5s spectral window, so we deliberately don't clip it here.
     active_start = max(1, attack_idx - 100)
-    active_end = min(n_samples, attack_idx + Int(round(sr * 0.5)))
-    active_samples = samples[active_start:active_end]
+    active = samples[active_start:end]
 
-    stft_window = 1024
-    stft_hop = 256
-    stft_nfft = 2048
+    win = 1024
+    hop = 256
+    nfft = 2048
 
-    hann = 0.5 .- 0.5 .* cos.(2π .* (0:stft_window-1) ./ stft_window)
-
-    n_frames = div(length(active_samples) - stft_window, stft_hop) + 1
-    if n_frames < 1
-        return results
+    n_frames = div(length(active) - win, hop) + 1
+    if n_frames < 2
+        return results  # not enough signal to describe an envelope
     end
 
-    stft_result = zeros(ComplexF64, stft_nfft, n_frames)
+    hann = 0.5 .- 0.5 .* cos.(2π .* (0:win-1) ./ win)
+    stft_freqs = (0:nfft-1) .* sr ./ nfft
+    # ms from start of file at the center of each frame
+    frame_times = [(active_start - 1 + (frame - 1) * hop + win / 2) / sr * 1000 for frame in 1:n_frames]
 
+    # Compute each frame's magnitude spectrum once, sampling only the bins we need.
+    bins = [argmin(abs.(stft_freqs .- f)) for f in freqs_to_track]
+    envs = [zeros(n_frames) for _ in freqs_to_track]
     for frame in 1:n_frames
-        start_idx = (frame - 1) * stft_hop + 1
-        end_idx = start_idx + stft_window - 1
-        if end_idx <= length(active_samples)
-            windowed = active_samples[start_idx:end_idx] .* hann
-            padded_frame = zeros(stft_nfft)
-            padded_frame[1:stft_window] = windowed
-            stft_result[:, frame] = fft(padded_frame)
+        s = (frame - 1) * hop + 1
+        windowed = active[s:s+win-1] .* hann
+        mag = abs.(fft(vcat(windowed, zeros(nfft - win))))
+        for (k, b) in enumerate(bins)
+            envs[k][frame] = mag[b]
         end
     end
 
-    stft_mag = 20 .* log10.(abs.(stft_result) .+ 1e-10)
-    stft_freqs = (0:stft_nfft-1) * sr / stft_nfft
-    stft_times = ((0:n_frames-1) .* stft_hop .+ active_start) ./ sr .* 1000
-
-    if !isempty(freqs_to_track)
-        tracked = Dict{Float64, Vector{Float64}}()
-        for f in freqs_to_track
-            freq_idx = argmin(abs.(stft_freqs .- f))
-            tracked[f] = stft_mag[freq_idx, :]
+    partials = []
+    for (k, f) in enumerate(freqs_to_track)
+        env = envs[k]
+        peak_idx = argmax(env)
+        peak_val = env[peak_idx]
+        present = peak_val > 0
+        peak_time_ms = frame_times[peak_idx]
+        # Time from this partial's peak until it falls decay_db below that peak.
+        decay_time_ms = nothing
+        if present
+            target = peak_val * 10^(decay_db / 20)
+            di = findfirst(x -> x < target, @view env[peak_idx:end])
+            if di !== nothing
+                decay_time_ms = frame_times[peak_idx + di - 1] - peak_time_ms
+            end
         end
-        results["tracked_frequencies"] = tracked
+        push!(partials, (
+            freq = f,
+            present = present,
+            peak_time_ms = peak_time_ms,
+            decay_time_ms = decay_time_ms,   # nothing = never decayed below threshold
+        ))
     end
 
-    results["times_ms"] = stft_times
-    results["frequencies"] = stft_freqs
-
+    results["partials"] = partials
     return results
 end
 
@@ -472,7 +546,15 @@ function analyze_ffmpeg(filepath)
 
     output = ""
     try
-        output = read(`sh -c "ffmpeg -hide_banner -i '$filepath' -af astats -f null - 2>&1"`, String)
+        # Backtick interpolation passes $filepath as a single argument with no shell
+        # parsing — no quoting/injection risk from odd filenames. astats writes to
+        # stderr, so merge both streams into one pipe and read it.
+        cmd = `ffmpeg -hide_banner -i $filepath -af astats -f null -`
+        pipe = Pipe()
+        proc = run(pipeline(ignorestatus(cmd), stdout=pipe, stderr=pipe), wait=false)
+        close(pipe.in)
+        output = read(pipe, String)
+        wait(proc)
     catch e
         results["error"] = "ffmpeg failed"
         return results
@@ -533,7 +615,7 @@ function verify_frequencies(expected_freqs, peak_freqs, peak_mags, max_mag; tole
     return results
 end
 
-function check_assertions(opts, time_results, freq_results, freq_verification, problems)
+function check_assertions(opts, time_results, freq_verification, stft_results)
     failures = []
 
     # Strict frequency check
@@ -601,41 +683,57 @@ function check_assertions(opts, time_results, freq_results, freq_verification, p
     # Expect silence mode: signal should be near-zero
     if opts[:expect_silence]
         rms = time_results["rms"]
-        if rms > 0.001
-            push!(failures, (assertion="expect_silence", expected=0.001, actual=rms, message=@sprintf("expected silence, got RMS=%.4f", rms)))
+        if rms > SILENCE_RMS
+            push!(failures, (assertion="expect_silence", expected=SILENCE_RMS, actual=rms, message=@sprintf("expected silence, got RMS=%.4f", rms)))
         end
         peak = time_results["peak_amplitude_abs"]
-        if peak > 0.01
-            push!(failures, (assertion="expect_silence", expected=0.01, actual=peak, message=@sprintf("expected silence, got peak=%.4f", peak)))
+        if peak > DC_THRESHOLD
+            push!(failures, (assertion="expect_silence", expected=DC_THRESHOLD, actual=peak, message=@sprintf("expected silence, got peak=%.4f", peak)))
+        end
+    end
+
+    # Per-partial decay: each tracked partial must decay within [min,max] ms.
+    partials = get(stft_results, "partials", [])
+    for (f, min_d, max_d) in opts[:assert_partial_decay]
+        p = nothing
+        for cand in partials
+            if cand.freq == f
+                p = cand
+                break
+            end
+        end
+        if p === nothing || !p.present
+            push!(failures, (assertion="assert_partial_decay", expected=(min_d,max_d), actual=nothing, message=@sprintf("%.0fHz partial absent", f)))
+        elseif p.decay_time_ms === nothing
+            push!(failures, (assertion="assert_partial_decay", expected=(min_d,max_d), actual=nothing, message=@sprintf("%.0fHz partial never decayed", f)))
+        elseif p.decay_time_ms < min_d || p.decay_time_ms > max_d
+            push!(failures, (assertion="assert_partial_decay", expected=(min_d,max_d), actual=p.decay_time_ms, message=@sprintf("%.0fHz decay %.0fms not in %.0f:%.0f", f, p.decay_time_ms, min_d, max_d)))
         end
     end
 
     return failures
 end
 
-function check_reference(opts, time_results, freq_results)
+function check_reference(opts, time_results)
     failures = []
 
     if opts[:reference] === nothing
         return failures
     end
 
-    # Load reference
+    if !isfile(opts[:reference])
+        error("reference file not found: $(opts[:reference])")
+    end
+
     ref_samples, ref_sr = wavread(opts[:reference])
     ref_samples = vec(Float64.(ref_samples[:, 1]))
-
     ref_time = analyze_time_domain(ref_samples, ref_sr, decay_db=opts[:decay_db], end_db=opts[:end_db])
 
-    tol = opts[:tolerance] / 100.0
-
-    # Compare key metrics
-    metrics = [
-        ("decay_time_ms", "decay"),
-        ("signal_end_ms", "end"),
-        ("peak_db", "peak"),
-    ]
-
-    for (key, name) in metrics
+    # Time metrics compare by percent (--tolerance); level metrics compare by
+    # absolute dB (--tolerance-db). Percent-of-a-dB-value is meaningless — near
+    # 0dBFS it false-fails, near -40dB it's absurdly permissive.
+    time_metrics = [("decay_time_ms", "decay", "ms"), ("signal_end_ms", "end", "ms")]
+    for (key, name, unit) in time_metrics
         actual = time_results[key]
         expected = ref_time[key]
         if actual !== nothing && expected !== nothing && expected != 0
@@ -645,7 +743,24 @@ function check_reference(opts, time_results, freq_results)
                     assertion = "reference",
                     expected = expected,
                     actual = actual,
-                    message = @sprintf("%s: %.1f vs ref %.1f (%.0f%% diff)", name, actual, expected, pct_diff)
+                    message = @sprintf("%s: %.1f%s vs ref %.1f%s (%.0f%% diff)", name, actual, unit, expected, unit, pct_diff)
+                ))
+            end
+        end
+    end
+
+    db_metrics = [("peak_db", "peak"), ("rms_db", "rms")]
+    for (key, name) in db_metrics
+        actual = time_results[key]
+        expected = ref_time[key]
+        if actual !== nothing && expected !== nothing && isfinite(actual) && isfinite(expected)
+            db_diff = abs(actual - expected)
+            if db_diff > opts[:tolerance_db]
+                push!(failures, (
+                    assertion = "reference",
+                    expected = expected,
+                    actual = actual,
+                    message = @sprintf("%s: %.1fdB vs ref %.1fdB (%.1fdB diff)", name, actual, expected, db_diff)
                 ))
             end
         end
@@ -655,8 +770,8 @@ function check_reference(opts, time_results, freq_results)
 end
 
 function compare_files(file1, file2, opts)
-    samples1, sr1 = opts[:f32] ? (let d=read(file1); (Float64.(reinterpret(Float32,d)), opts[:sr]) end) : (let (s,r)=wavread(file1); (vec(Float64.(s[:,1])),r) end)
-    samples2, sr2 = opts[:f32] ? (let d=read(file2); (Float64.(reinterpret(Float32,d)), opts[:sr]) end) : (let (s,r)=wavread(file2); (vec(Float64.(s[:,1])),r) end)
+    samples1, sr1 = load_path(file1, opts)
+    samples2, sr2 = load_path(file2, opts)
 
     time1 = analyze_time_domain(samples1, sr1, decay_db=opts[:decay_db], end_db=opts[:end_db])
     time2 = analyze_time_domain(samples2, sr2, decay_db=opts[:decay_db], end_db=opts[:end_db])
@@ -667,6 +782,11 @@ function compare_files(file1, file2, opts)
     freq2 = analyze_frequency_domain(samples2, sr2, max_freq=opts[:max_freq], attack_idx=attack2)
 
     comparison = Dict{String,Any}("file1" => file1, "file2" => file2, "differences" => [])
+
+    # Time-domain metrics across differing sample rates aren't comparable; flag it.
+    if sr1 != sr2
+        push!(comparison["differences"], Dict("metric"=>"sample_rate", "file1"=>sr1, "file2"=>sr2, "diff"=>sr2-sr1, "unit"=>"Hz"))
+    end
 
     metrics = [("peak_db", "dB", 0.5), ("rms_db", "dB", 0.5), ("decay_time_ms", "ms", 10.0), ("signal_end_ms", "ms", 20.0), ("dc_offset", "", 0.005)]
 
@@ -766,6 +886,14 @@ function print_json(opts, time_results, freq_results, stft_results, freq_verific
             "status" => v.status        # "FOUND" | "NOT_FOUND"
         ) for v in freq_verification]
 
+        # Per-partial tracking (present only when --partials / --assert-partial-decay used)
+        result["partial_tracking"] = [Dict(
+            "freq_hz" => p.freq,
+            "present" => p.present,
+            "peak_time_ms" => p.peak_time_ms,
+            "decay_time_ms" => p.decay_time_ms   # null if it never decayed below threshold
+        ) for p in get(stft_results, "partials", [])]
+
         # Problems (always present, may be empty array)
         # problem.type enum: "dc_offset" | "clipping" | "silence" | "long_decay"
         result["problems"] = [Dict(
@@ -786,16 +914,27 @@ function print_json(opts, time_results, freq_results, stft_results, freq_verific
         result["ffmpeg"] = ffmpeg_results
     end
 
+    # Escape a string per JSON rules: backslash first, then quote, then control
+    # chars. Getting this wrong (e.g. a filename with a backslash or newline)
+    # emits invalid JSON and breaks the jq pipelines this output is meant for.
+    json_escape(s) = begin
+        s = replace(s, "\\" => "\\\\")
+        s = replace(s, "\"" => "\\\"")
+        s = replace(s, "\n" => "\\n")
+        s = replace(s, "\r" => "\\r")
+        s = replace(s, "\t" => "\\t")
+        s
+    end
     function to_json(obj, indent=0)
         ind, ind1 = "  "^indent, "  "^(indent+1)
         if obj === nothing; return "null"
         elseif obj isa Bool; return obj ? "true" : "false"
         elseif obj isa Number; return (isnan(obj) || isinf(obj)) ? "null" : @sprintf("%.6g", obj)
-        elseif obj isa AbstractString; return "\"" * replace(obj, "\"" => "\\\"") * "\""
+        elseif obj isa AbstractString; return "\"" * json_escape(obj) * "\""
         elseif obj isa Tuple; return "[" * join([to_json(x, indent+1) for x in obj], ", ") * "]"
         elseif obj isa AbstractVector; return isempty(obj) ? "[]" : "[\n" * join([ind1 * to_json(x, indent+1) for x in obj], ",\n") * "\n" * ind * "]"
-        elseif obj isa AbstractDict; return isempty(obj) ? "{}" : "{\n" * join([ind1 * "\"$k\": " * to_json(v, indent+1) for (k,v) in obj], ",\n") * "\n" * ind * "}"
-        else; return "\"" * string(obj) * "\""
+        elseif obj isa AbstractDict; return isempty(obj) ? "{}" : "{\n" * join([ind1 * "\"" * json_escape(string(k)) * "\": " * to_json(v, indent+1) for (k,v) in obj], ",\n") * "\n" * ind * "}"
+        else; return "\"" * json_escape(string(obj)) * "\""
         end
     end
     println(to_json(result))
@@ -861,6 +1000,20 @@ function print_verbose(time_results, freq_results, stft_results, freq_verificati
         end
     end
 
+    partials = get(stft_results, "partials", [])
+    if !isempty(partials)
+        println("\nPARTIAL TRACKING")
+        println("-" ^ 40)
+        for p in partials
+            if !p.present
+                println("  $(@sprintf("%7.1f", p.freq)) Hz  absent")
+            else
+                dt = p.decay_time_ms !== nothing ? @sprintf("decay=%.0fms", p.decay_time_ms) : "no decay"
+                println("  $(@sprintf("%7.1f", p.freq)) Hz  peak@$(@sprintf("%.0f", p.peak_time_ms))ms  $dt")
+            end
+        end
+    end
+
     if ffmpeg_results !== nothing && !isempty(ffmpeg_results) && !haskey(ffmpeg_results, "error")
         println("\nFFMPEG ASTATS")
         println("-" ^ 40)
@@ -913,6 +1066,10 @@ Frequency:
   --strict           Fail if frequencies missing
   --freq-tol=30      Tolerance in Hz
 
+Per-partial tracking (STFT):
+  --partials                    Report per-partial decay for each --freqs target
+  --assert-partial-decay=f:a:b  Assert freq f decays within a:b ms
+
 Assertions:
   --assert-decay=a:b   Decay time range (ms)
   --assert-end=a:b     End time range (ms)
@@ -923,12 +1080,13 @@ Assertions:
 
 Reference:
   --reference=ref.wav  Compare to reference
-  --tolerance=10       Max % deviation
+  --tolerance=10       Max % deviation (time metrics)
+  --tolerance-db=1     Max dB deviation (level metrics)
 
 Compare:
   --compare f1 f2      Compare two files
 
-Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail)""")
+Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail), 2=usage error""")
         return 0
     end
 
@@ -939,7 +1097,12 @@ Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail)""")
             println("Error: --compare needs two files")
             return 1
         end
-        comparison = compare_files(opts[:file], opts[:file2], opts)
+        comparison = try
+            compare_files(opts[:file], opts[:file2], opts)
+        catch e
+            println(stderr, "Error: " * (e isa ErrorException ? e.msg : sprint(showerror, e)))
+            return 1
+        end
         print_comparison(comparison, opts)
         return isempty(comparison["differences"]) ? 0 : 1
     end
@@ -949,12 +1112,12 @@ Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail)""")
         return 1
     end
 
-    if opts[:file] != "-" && !opts[:f32] && !isfile(opts[:file])
-        println("Error: File not found: $(opts[:file])")
+    samples, sr = try
+        load_audio(opts)
+    catch e
+        println(stderr, "Error: " * (e isa ErrorException ? e.msg : sprint(showerror, e)))
         return 1
     end
-
-    samples, sr = load_audio(opts)
 
     # Guard against huge streams
     duration_s = length(samples) / sr
@@ -967,22 +1130,41 @@ Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail)""")
     attack_idx = max(1, Int(round(time_results["attack_time_ms"] * sr / 1000)))
     freq_results = analyze_frequency_domain(samples, sr, max_freq=opts[:max_freq], attack_idx=attack_idx)
 
-    stft_results = Dict()
-    if opts[:stft]
-        stft_results = analyze_stft(samples, sr, attack_idx=attack_idx, freqs_to_track=opts[:freqs])
+    # Per-partial tracking runs only when requested (--partials) or when a
+    # per-partial assertion needs it. Track the union of --freqs and any
+    # asserted partial frequencies.
+    track_freqs = Float64[]
+    opts[:partials] && append!(track_freqs, opts[:freqs])
+    for (f, _, _) in opts[:assert_partial_decay]
+        push!(track_freqs, f)
+    end
+    track_freqs = unique(track_freqs)
+    stft_results = Dict{String,Any}("partials" => [])
+    if !isempty(track_freqs)
+        stft_results = analyze_stft(samples, sr, attack_idx=attack_idx, freqs_to_track=track_freqs, decay_db=opts[:decay_db])
     end
 
     freq_verification = []
-    if !isempty(opts[:freqs]) && !isempty(freq_results["peak_mags"])
-        max_mag = maximum(freq_results["spectrum"])
+    if !isempty(opts[:freqs])
+        # Always verify when frequencies are requested, even if the spectrum has
+        # no peaks (silence / DC / broadband noise) — verify_frequencies reports
+        # those as NOT_FOUND so --strict can fail. Skipping here would silently
+        # pass the worst-case output.
+        max_mag = isempty(freq_results["spectrum"]) ? 1.0 : maximum(freq_results["spectrum"])
+        max_mag = max_mag > 0 ? max_mag : 1.0
         freq_verification = verify_frequencies(opts[:freqs], freq_results["peak_freqs"], freq_results["peak_mags"], max_mag, tolerance=opts[:freq_tol])
     end
 
-    problems = detect_problems(samples, sr, time_results, freq_results, opts)
-    failures = check_assertions(opts, time_results, freq_results, freq_verification, problems)
+    problems = detect_problems(time_results, opts)
+    failures = check_assertions(opts, time_results, freq_verification, stft_results)
 
     # Reference comparison
-    ref_failures = check_reference(opts, time_results, freq_results)
+    ref_failures = try
+        check_reference(opts, time_results)
+    catch e
+        println(stderr, "Error: " * (e isa ErrorException ? e.msg : sprint(showerror, e)))
+        return 1
+    end
     append!(failures, ref_failures)
 
     ffmpeg_results = nothing
@@ -991,7 +1173,7 @@ Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail)""")
     end
 
     # Calculate quality score
-    score = calculate_score(time_results, freq_results, freq_verification, problems, failures, opts)
+    score = calculate_score(time_results, freq_verification, problems, failures, opts)
 
     # Generate summary and status
     summary_text, status = generate_summary(time_results, freq_results, freq_verification, problems, failures)

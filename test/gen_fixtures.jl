@@ -1,0 +1,28 @@
+#!/usr/bin/env julia
+# Generate raw-f32 test fixtures for the smoke test. Mono, 44100 Hz.
+const SR = 44100
+dir = @__DIR__
+
+writef32(name, samples) = write(joinpath(dir, name), Vector{Float32}(samples))
+
+t(n) = (0:n-1) ./ SR
+n_half = SR ÷ 2                       # 0.5 s
+n_one  = SR                           # 1.0 s
+
+# 1. Steady 440 Hz sine at -6 dBFS (amp 0.5)
+writef32("sine_440.f32", 0.5 .* sin.(2π * 440 .* t(n_half)))
+
+# 2. Digital silence
+writef32("silence.f32", zeros(n_half))
+
+# 3. Clipped: 440 Hz at amp 1.5, hard-clipped to +/-1.0
+writef32("clipped.f32", clamp.(1.5 .* sin.(2π * 440 .* t(n_half)), -1.0, 1.0))
+
+# 4. Two partials with different decays: 540 Hz fast (tau 0.05s),
+#    800 Hz slow (tau 0.4s), over 1 s.
+tt = t(n_one)
+fast = 0.5 .* exp.(-tt ./ 0.05) .* sin.(2π * 540 .* tt)
+slow = 0.5 .* exp.(-tt ./ 0.40) .* sin.(2π * 800 .* tt)
+writef32("partials.f32", fast .+ slow)
+
+println("wrote fixtures to $dir")
