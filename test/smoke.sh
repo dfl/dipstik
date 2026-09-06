@@ -49,6 +49,12 @@ check "centroid out of band (fails)"   1 $DIP test/sine_440.f32 --f32 --assert-c
 check "reference self matches"         0 $DIP test/sine_440w.wav --reference=test/sine_440w.wav
 # Reference spectral: 440 vs 880 differ in peaks/centroid -> FAIL
 check "reference spectral mismatch"    1 $DIP test/sine_440w.wav --reference=test/sine_880w.wav
+# Cepstral pitch: 220 Hz harmonic tone -> f0 detected near 220
+check "pitch in band (harmonic 220)"   0 $DIP test/harmonic_220.f32 --f32 --assert-pitch=205:235
+check "pitch out of band (fails)"      1 $DIP test/harmonic_220.f32 --f32 --assert-pitch=400:500
+# Cepstral distance: identical -> ~0 (passes); pitch-shifted -> larger (fails)
+check "cepstral self ~0"               0 $DIP test/sine_440w.wav --reference=test/sine_440w.wav --assert-cepstral=0.05
+check "cepstral shift fails"           1 $DIP test/sine_440w.wav --reference=test/sine_880w.wav --assert-cepstral=0.05
 
 echo "----"
 echo "$pass passed, $fail failed"

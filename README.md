@@ -93,6 +93,7 @@ runs an STFT and measures each target frequency's decay independently — useful
 | `--assert-no-clip` | Any clipping detected |
 | `--assert-rms=a:b` | RMS outside range (linear) |
 | `--assert-centroid=a:b` | Spectral centroid outside range (Hz) — brightness check |
+| `--assert-pitch=a:b` | Cepstral pitch f0 outside range (Hz), or no pitch detected |
 
 ### Reference Comparison
 
@@ -101,8 +102,9 @@ runs an STFT and measures each target frequency's decay independently — useful
 | `--reference=file` | Compare against golden reference (WAV) |
 | `--tolerance=N` | Max % deviation for time metrics + centroid (default: 10) |
 | `--tolerance-db=N` | Max dB deviation for level metrics — peak/rms (default: 1) |
+| `--assert-cepstral=N` | Max cepstral distance — overall spectral-shape difference |
 
-The reference check compares four things, so a regression can't slip through by
+The reference check compares several things, so a regression can't slip through by
 matching only envelope and loudness:
 
 - **time** — decay/end (percent, `--tolerance`)
@@ -111,8 +113,14 @@ matching only envelope and loudness:
 - **brightness** — spectral centroid (percent, `--tolerance`)
 - **spectral content** — the reference's loudest partials must still appear in
   the output within `--freq-tol`, so a pitch-shift or missing harmonic fails
+- **spectral shape** *(opt-in, `--assert-cepstral=N`)* — cepstral distance, a
+  single scalar over the log-spectrum. Catches *rebalancing* the peak/centroid
+  checks miss (all partials still present, but their relative levels shifted).
+  ~0 for identical audio; a 440→880 Hz shift measures ≈0.3. Less self-explanatory
+  than the peak checks, so it's additive, not a replacement — you still get
+  `peak 880Hz missing` alongside the distance number.
 
-Reference files are read as WAV.
+Reference files are read as WAV; cepstral distance requires matching sample rates.
 
 ## Auto-Detected Problems
 
@@ -153,6 +161,8 @@ is an empty array unless `--partials`/`--assert-partial-decay` is used.
   },
   "frequency_domain": {
     "spectral_centroid": 1023.83,
+    "pitch_hz": 130.5,
+    "timbre": [0.42, -0.13, 0.08, "..."],
     "top_peaks": [
       {"freq_hz": 130.545, "mag_db": 0},
       {"freq_hz": 261.09,  "mag_db": -6.75442}
@@ -208,7 +218,16 @@ is an empty array unless `--partials`/`--assert-partial-decay` is used.
 | Field | Type | Notes |
 |-------|------|-------|
 | `spectral_centroid` | number | Hz |
+| `pitch_hz` | number \| null | Cepstral f0; `null` for inharmonic/pure-tone/noise input (see below) |
+| `timbre` | number[] | Low-quefrency cepstral coefficients — a gain-invariant timbre fingerprint |
 | `top_peaks[]` | array | `{ "freq_hz": number, "mag_db": number }`, loudest first |
+
+`pitch_hz` comes from the cepstrum's quefrency peak, which recovers the fundamental
+from **harmonic spacing** — robust even when the fundamental itself is weak or
+missing. A pure sine has no harmonics, so it yields `null` (that's correct, not a
+bug). `timbre` is the first 24 cepstral coefficients (excluding c0/energy); two
+renders that "sound alike" have similar vectors, so an external tool can rank
+similarity by Euclidean distance without dipstik prescribing a threshold.
 
 **`frequency_verification[]`** (present when `--freqs` given) — `{ "expected_hz", "found_hz", "diff_hz", "mag_db", "status" }`, where `found_hz`/`diff_hz`/`mag_db` are `null` for `NOT_FOUND`.
 

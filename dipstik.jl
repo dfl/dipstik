@@ -40,11 +40,13 @@
 #   --assert-no-clip        No clipping
 #   --assert-rms=MIN:MAX    RMS level in range (linear, for silence checks)
 #   --assert-centroid=A:B   Spectral centroid in range (Hz)
+#   --assert-pitch=A:B      Cepstral pitch (f0) in range (Hz)
 #
-# Reference comparison (time, level, centroid, and top-peak presence):
+# Reference comparison (time, level, centroid, top-peak presence, cepstral distance):
 #   --reference=file.wav    Compare against reference file
 #   --tolerance=10          Max % deviation, time metrics + centroid (default: 10)
 #   --tolerance-db=1        Max dB deviation, level metrics (default: 1)
+#   --assert-cepstral=N     Max cepstral distance vs reference (spectral shape)
 #
 # Comparison mode:
 #   --compare <file1> <file2>   Compare two files
@@ -60,6 +62,10 @@ const DC_THRESHOLD    = 0.01    # |mean| above this flags a DC-offset problem
 const SILENCE_RMS     = 0.001   # RMS below this counts as silence
 const DEFAULT_FREQ_TOL = 30.0   # Hz, default --freq-tol
 const ANALYSIS_WINDOW_S = 0.5   # seconds of audio (from attack) used for spectral analysis
+const CEPSTRUM_NFFT   = 8192    # fixed FFT size so two files' cepstra are comparable
+const CEPSTRUM_NCOEFF = 24      # low-quefrency coeffs (excl. c0) used for cepstral distance
+const PITCH_FMIN      = 50.0    # Hz, low end of cepstral pitch search
+const PITCH_FMAX      = 2000.0  # Hz, high end of cepstral pitch search
 
 function parse_args(args)
     opts = Dict(
@@ -89,6 +95,8 @@ function parse_args(args)
         :assert_no_clip => false,
         :assert_rms => nothing,
         :assert_centroid => nothing,
+        :assert_pitch => nothing,
+        :assert_cepstral => nothing,   # max cepstral distance vs --reference
         # Per-partial tracking (STFT)
         :partials => false,
         :assert_partial_decay => Tuple{Float64,Float64,Float64}[],  # (freq, min_ms, max_ms)
@@ -152,6 +160,11 @@ function parse_args(args)
         elseif startswith(arg, "--assert-centroid=")
             parts = split(arg[19:end], ":")
             opts[:assert_centroid] = (parse(Float64, parts[1]), parse(Float64, parts[2]))
+        elseif startswith(arg, "--assert-pitch=")
+            parts = split(arg[16:end], ":")
+            opts[:assert_pitch] = (parse(Float64, parts[1]), parse(Float64, parts[2]))
+        elseif startswith(arg, "--assert-cepstral=")
+            opts[:assert_cepstral] = parse(Float64, arg[19:end])
         elseif arg == "--partials"
             opts[:partials] = true
         elseif startswith(arg, "--assert-partial-decay=")
@@ -265,6 +278,68 @@ end
 
 # Derive WARN-level "problems" from the already-computed time-domain metrics, so
 # these numbers can never drift from what analyze_time_domain / the JSON report.
+# Real cepstrum of a fixed-size analysis frame from the attack region:
+# ifft(log|fft|). Fixed nfft means two files (same sr) yield index-comparable
+# cepstra for cepstral distance. Returns nothing if there isn't enough signal.
+function compute_cepstrum(samples, sr; attack_idx=1)
+    n = length(samples)
+    s = max(1, attack_idx - 100)
+    e = min(n, s + Int(round(sr * ANALYSIS_WINDOW_S)))
+    frame = @view samples[s:e]
+    L = length(frame)
+    if L < 8
+        return nothing
+    end
+    w = 0.5 .- 0.5 .* cos.(2π .* (0:L-1) ./ L)
+    padded = zeros(CEPSTRUM_NFFT)
+    padded[1:min(L, CEPSTRUM_NFFT)] = (frame .* w)[1:min(L, CEPSTRUM_NFFT)]
+    spectrum = abs.(fft(padded))
+    return real.(ifft(log.(spectrum .+ 1e-10)))
+end
+
+# Fundamental frequency from the cepstrum's quefrency peak. Robust to a weak or
+# missing fundamental (where spectral peak-picking finds only harmonics).
+# Returns nothing when no quefrency peak clearly stands out (noise/silence).
+function cepstral_pitch(cep, sr; fmin=PITCH_FMIN, fmax=PITCH_FMAX)
+    cep === nothing && return nothing
+    qmin = max(2, floor(Int, sr / fmax))
+    qmax = min(length(cep) ÷ 2, ceil(Int, sr / fmin))
+    qmax <= qmin && return nothing
+    seg = @view cep[qmin:qmax]
+    pk = argmax(seg)
+    peakval = seg[pk]
+    # Require the peak to stand clear of the segment mean, else it's not a pitch.
+    mean_abs = sum(abs, seg) / length(seg)
+    if peakval <= 0 || peakval < 4 * mean_abs
+        return nothing
+    end
+    return sr / (qmin + pk - 1)
+end
+
+# Euclidean distance over low-quefrency cepstral coeffs (excluding c0, which is
+# overall gain). A single scalar capturing spectral-shape difference — the
+# rigorous complement to peak-presence checks in --reference.
+function cepstral_distance(cep1, cep2; ncoeff=CEPSTRUM_NCOEFF)
+    (cep1 === nothing || cep2 === nothing) && return nothing
+    k = min(ncoeff, length(cep1) ÷ 2 - 1, length(cep2) ÷ 2 - 1)
+    k < 1 && return nothing
+    d = 0.0
+    for i in 2:(k + 1)   # index 1 == c0 (energy); skip it
+        d += (cep1[i] - cep2[i])^2
+    end
+    return sqrt(d)
+end
+
+# Low-quefrency cepstral coefficients (excluding c0/energy) as a compact,
+# gain-invariant timbre fingerprint — two renders that "sound alike" have
+# similar vectors. Emitted in JSON for external similarity comparisons.
+function timbre_fingerprint(cep; ncoeff=CEPSTRUM_NCOEFF)
+    cep === nothing && return Float64[]
+    k = min(ncoeff, length(cep) ÷ 2 - 1)
+    k < 1 && return Float64[]
+    return collect(cep[2:(k + 1)])
+end
+
 function detect_problems(time_results, opts)
     problems = []
 
@@ -706,6 +781,17 @@ function check_assertions(opts, time_results, freq_results, freq_verification, s
         end
     end
 
+    # Pitch (cepstral f0) must sit in [min,max] Hz.
+    if opts[:assert_pitch] !== nothing
+        min_p, max_p = opts[:assert_pitch]
+        actual = get(freq_results, "pitch_hz", nothing)
+        if actual === nothing
+            push!(failures, (assertion="assert_pitch", expected=(min_p,max_p), actual=nothing, message="no pitch detected"))
+        elseif actual < min_p || actual > max_p
+            push!(failures, (assertion="assert_pitch", expected=(min_p,max_p), actual=actual, message=@sprintf("pitch %.0fHz not in %.0f:%.0f", actual, min_p, max_p)))
+        end
+    end
+
     # Per-partial decay: each tracked partial must decay within [min,max] ms.
     partials = get(stft_results, "partials", [])
     for (f, min_d, max_d) in opts[:assert_partial_decay]
@@ -728,7 +814,7 @@ function check_assertions(opts, time_results, freq_results, freq_verification, s
     return failures
 end
 
-function check_reference(opts, time_results, freq_results)
+function check_reference(opts, time_results, freq_results, output_cep, output_sr)
     failures = []
 
     if opts[:reference] === nothing
@@ -812,6 +898,24 @@ function check_reference(opts, time_results, freq_results)
                     actual = nothing,
                     message = @sprintf("peak %.0fHz present in ref, missing in output", pf)
                 ))
+            end
+        end
+    end
+
+    # Cepstral distance: a single scalar capturing overall spectral-shape
+    # difference (catches rebalancing that peak-presence misses). Opt-in via
+    # --assert-cepstral=MAX. Requires matching sample rates to be index-comparable.
+    if opts[:assert_cepstral] !== nothing
+        if output_sr != ref_sr
+            push!(failures, (assertion="assert_cepstral", expected=opts[:assert_cepstral], actual=nothing, message=@sprintf("cepstral distance needs matching sr (%.0f vs %.0f)", output_sr, ref_sr)))
+        else
+            ref_attack_cep = max(1, Int(round(ref_time["attack_time_ms"] * ref_sr / 1000)))
+            ref_cep = compute_cepstrum(ref_samples, ref_sr, attack_idx=ref_attack_cep)
+            dist = cepstral_distance(output_cep, ref_cep)
+            if dist === nothing
+                push!(failures, (assertion="assert_cepstral", expected=opts[:assert_cepstral], actual=nothing, message="cepstral distance not computable"))
+            elseif dist > opts[:assert_cepstral]
+                push!(failures, (assertion="assert_cepstral", expected=opts[:assert_cepstral], actual=dist, message=@sprintf("cepstral distance %.3f > %.3f", dist, opts[:assert_cepstral])))
             end
         end
     end
@@ -924,6 +1028,8 @@ function print_json(opts, time_results, freq_results, stft_results, freq_verific
         # Frequency domain (all fields guaranteed)
         result["frequency_domain"] = Dict(
             "spectral_centroid" => freq_results["spectral_centroid"],
+            "pitch_hz" => get(freq_results, "pitch_hz", nothing),   # cepstral f0; null if none
+            "timbre" => get(freq_results, "timbre", Float64[]),     # cepstral fingerprint
             "top_peaks" => [Dict("freq_hz" => p.freq, "mag_db" => p.mag_db) for p in freq_results["peaks"]]
         )
 
@@ -1034,6 +1140,9 @@ function print_verbose(time_results, freq_results, stft_results, freq_verificati
     println("FREQUENCY DOMAIN")
     println("-" ^ 40)
     println("  Centroid: $(@sprintf("%.0f", freq_results["spectral_centroid"])) Hz")
+    let p = get(freq_results, "pitch_hz", nothing)
+        println("  Pitch:    $(p !== nothing ? @sprintf("%.0f Hz", p) : "N/A")")
+    end
     println("  Top peaks:")
     for (i, p) in enumerate(freq_results["peaks"][1:min(5, length(freq_results["peaks"]))])
         println("    $(@sprintf("%7.1f", p.freq)) Hz  $(@sprintf("%+6.1f", p.mag_db)) dB")
@@ -1128,11 +1237,13 @@ Assertions:
   --assert-no-clip     No clipping
   --assert-rms=a:b     RMS level range (linear)
   --assert-centroid=a:b  Spectral centroid range (Hz)
+  --assert-pitch=a:b   Cepstral pitch (f0) range (Hz)
 
 Reference:
   --reference=ref.wav  Compare to reference (time, level, centroid, top peaks)
   --tolerance=10       Max % deviation (time metrics + centroid)
   --tolerance-db=1     Max dB deviation (level metrics)
+  --assert-cepstral=N  Max cepstral distance vs reference (spectral-shape)
 
 Compare:
   --compare f1 f2      Compare two files
@@ -1181,6 +1292,11 @@ Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail), 2=usage error""")
     attack_idx = max(1, Int(round(time_results["attack_time_ms"] * sr / 1000)))
     freq_results = analyze_frequency_domain(samples, sr, max_freq=opts[:max_freq], attack_idx=attack_idx)
 
+    # Cepstrum-derived fields: pitch (quefrency peak) and a timbre fingerprint.
+    output_cep = compute_cepstrum(samples, sr, attack_idx=attack_idx)
+    freq_results["pitch_hz"] = cepstral_pitch(output_cep, sr)
+    freq_results["timbre"] = timbre_fingerprint(output_cep)
+
     # Per-partial tracking runs only when requested (--partials) or when a
     # per-partial assertion needs it. Track the union of --freqs and any
     # asserted partial frequencies.
@@ -1211,7 +1327,7 @@ Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail), 2=usage error""")
 
     # Reference comparison
     ref_failures = try
-        check_reference(opts, time_results, freq_results)
+        check_reference(opts, time_results, freq_results, output_cep, sr)
     catch e
         println(stderr, "Error: " * (e isa ErrorException ? e.msg : sprint(showerror, e)))
         return 1

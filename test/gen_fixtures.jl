@@ -27,6 +27,14 @@ fast = 0.5 .* exp.(-tt ./ 0.05) .* sin.(2π * 540 .* tt)
 slow = 0.5 .* exp.(-tt ./ 0.40) .* sin.(2π * 800 .* tt)
 writef32("partials.f32", fast .+ slow)
 
+# Harmonic tone: 220 Hz fundamental + 5 harmonics. Cepstral pitch should find
+# 220 Hz from the harmonic spacing (a pure sine has no harmonics, so no f0 peak).
+harm = zeros(n_half)
+for h in 1:6
+    harm .+= (0.5 / h) .* sin.(2π * 220.0 * h .* t(n_half))
+end
+writef32("harmonic_220.f32", 0.4 .* harm ./ maximum(abs, harm))
+
 # WAV fixtures for reference-comparison tests (--reference reads WAV).
 writewav("sine_440w.wav", 0.5 .* sin.(2π * 440 .* t(n_half)))
 writewav("sine_880w.wav", 0.5 .* sin.(2π * 880 .* t(n_half)))
