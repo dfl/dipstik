@@ -15,6 +15,7 @@ every `soundcheck plot` with two or more files and builds its Compare panel from
 | `changes-<label>.png` | each later file against the first, in the five categories of the `changes` plot ([plots.md](plots.md)) |
 | `<label>-residual.wav` | if the file correlates > 0.9 with the first (two renders of one score): the sample-by-sample difference, raised to -1 dBFS peak |
 | `<label>-lacks.wav`, `<label>-adds.wav` | otherwise: spectral residue (46 ms STFT). "lacks" keeps the first file's energy where it exceeds this file's, "adds" the reverse; both raised by the same gain to -3 dBFS peak |
+| `changes-<label>-lacks.png`, `-adds.png` (or `-residual.png`) | the changes picture with only what that residue file contains kept bright (lacks: lacks + quieter; adds: adds + louder), the rest faint |
 | `layers.json` | everything a page needs to map pixels and time (below) |
 
 Residue audio is 24-bit PCM, so every browser plays it.
@@ -35,4 +36,4 @@ Residue audio is 24-bit PCM, so every browser plays it.
 `gain_db` is the gain that matched it to the first file. `change_shares[cat]` holds `share` (of
 the sounding cells) and `band_hz` (the band holding the middle half of that category's cells).
 `residue` holds `kind` (`sample` or `spectral`), `corr`, `gain_db` (how much the residue was
-raised) and `files[]` with `name` and `file`.
+raised) and `files[]` with `name`, `file` and `image` (the highlighted changes picture).

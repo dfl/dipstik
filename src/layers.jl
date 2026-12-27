@@ -16,15 +16,16 @@
 using PNGFiles, ColorTypes, ColorSchemes, FixedPointNumbers, WAV, Printf
 include(joinpath(@__DIR__, "load.jl"))
 
-# Same names as nih-faust-jit's spectrogram comparison; "lacks" is bright here because a missing
-# partial matters as much as an extra one when matching a recording.
+# Category names as nih-faust-jit's spectrogram comparison. Colours form one diverging scale:
+# blue on the first file's side, orange on the other's, pale tints for the milder categories,
+# grey in the middle (blue/orange stays distinct for most colour-blind readers).
 const CHANGE_CATS = ["adds", "louder", "same", "quieter", "lacks"]
 const CHANGE_RGB = Dict(
-    "adds"    => (1.00, 0.16, 0.78),   # magenta: energy where the first file has (almost) none
-    "louder"  => (1.00, 0.55, 0.12),   # orange
+    "adds"    => (1.00, 0.52, 0.08),   # strong orange: energy where the first file has (almost) none
+    "louder"  => (1.00, 0.78, 0.50),   # light orange
     "same"    => (0.55, 0.57, 0.60),   # grey, dimmed
-    "quieter" => (0.22, 0.38, 0.85),   # darker blue
-    "lacks"   => (0.40, 0.82, 1.00))   # light blue: the first file has energy this one lacks
+    "quieter" => (0.55, 0.78, 1.00),   # light blue
+    "lacks"   => (0.20, 0.55, 1.00))   # strong blue: the first file has energy this one lacks
 const CHANGE_TEXT = Dict("adds" => "adds", "louder" => "louder", "same" => "same",
     "quieter" => "quieter", "lacks" => "lacks")
 
@@ -113,14 +114,20 @@ function change_category(b, y, floor_db, dead)
     d > 0 ? (b < -floor_db + 10 ? 1 : 2) : (y < -floor_db + 10 ? 5 : 4)
 end
 
-function change_cell(b, y, floor_db, dead)
+# Residue audio -> the categories it contains, for the highlighted ("focus") images.
+const FOCUS = Dict("lacks" => [4, 5], "adds" => [1, 2], "residual" => [1, 2, 4, 5])
+
+# `focus`: category numbers to keep bright; every other sounding cell is drawn faint.
+function change_cell(b, y, floor_db, dead; focus=nothing)
     c = change_category(b, y, floor_db, dead)
     c == 0 && return RGB{N0f8}(0, 0, 0)
     v = (max(b, y) + floor_db) / floor_db
     grey = CHANGE_RGB["same"]
-    c == 3 && return RGB{N0f8}((clamp.(grey .* (0.15 + 0.6v), 0, 1))...)
-    w = min(1.0, (abs(y - b) - dead) / 9)
+    focus !== nothing && !(c in focus) && return RGB{N0f8}((clamp.(grey .* 0.12v, 0, 1))...)
+    c == 3 && return RGB{N0f8}((clamp.(grey .* (0.12 + 0.45v), 0, 1))...)   # same: dim, so colour stands out
     col = CHANGE_RGB[CHANGE_CATS[c]]
+    focus !== nothing && return RGB{N0f8}((clamp.(col .* (0.55 + 0.45v), 0, 1))...)   # highlighted: full colour
+    w = 0.6 + 0.4 * min(1.0, (abs(y - b) - dead) / 9)   # at least 60% colour once past the dead zone
     RGB{N0f8}((clamp.((grey .* 0.5 .* (1 - w) .+ col .* w) .* (0.35 + 0.65v), 0, 1))...)
 end
 
@@ -135,6 +142,8 @@ function changes(B, Y, lf, floor_db, dead; ov=nothing)
     end
     Bs, Ys = box3(B), box3(Y)
     img = to_image([change_cell(Bs[i, j], Ys[i, j], floor_db, dead) for i in axes(Bs, 1), j in axes(Bs, 2)])
+    focus = Dict(name => to_image([change_cell(Bs[i, j], Ys[i, j], floor_db, dead; focus=f) for i in axes(Bs, 1), j in axes(Bs, 2)])
+                 for (name, f) in FOCUS)
     cats = [change_category(Bs[i, j], Ys[i, j], floor_db, dead) for i in axes(Bs, 1), j in axes(Bs, 2)]
     sounding = count(>(0), cats)
     shares = Dict{String,Any}()
@@ -146,7 +155,7 @@ function changes(B, Y, lf, floor_db, dead; ov=nothing)
         band = n == 0 ? nothing : [round(10^lf[clamp(round(Int, quantile(rows, q)), 1, length(lf))]) for q in (0.25, 0.75)]
         shares[name] = Dict("share" => sounding == 0 ? 0.0 : round(n / sounding, digits=3), "band_hz" => band)
     end
-    return img, shares
+    return img, shares, focus
 end
 
 # Complex STFT / ISTFT (Hann, hop N/4) for the spectral residue.
@@ -224,11 +233,16 @@ function layers_main(args)
             e = Dict{String,Any}("label" => a.label, "image" => img, "lag_s" => a.lag / sr,
                 "gain_db" => round(a.gain_db, digits=2), "t0" => sigs[j].t0, "changes" => nothing, "residue" => nothing)
             if j > 1
-                cimg, shares = changes(L.G[1], L.G[j], L.lf, o[:floor], o[:dead]; ov=(a.a, a.b, L.hop_s, sr, o[:win] / 2000))
+                cimg, shares, focus = changes(L.G[1], L.G[j], L.lf, o[:floor], o[:dead]; ov=(a.a, a.b, L.hop_s, sr, o[:win] / 2000))
                 e["changes"] = "changes-$(a.label).png"
                 e["change_shares"] = shares
                 PNGFiles.save(joinpath(dir, e["changes"]), cimg)
                 e["residue"] = residue(sigs[1], sigs[j], a, sr, dir)
+                # the changes picture with only what each residue file contains kept bright
+                for r in e["residue"]["files"]
+                    r["image"] = "changes-$(a.label)-$(r["name"]).png"
+                    PNGFiles.save(joinpath(dir, r["image"]), focus[r["name"]])
+                end
             end
             push!(files, e)
         end

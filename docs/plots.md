@@ -134,20 +134,21 @@ with brightness following the level:
 
 | colour | category | meaning |
 |---|---|---|
-| magenta | adds | energy where the first file has almost none (within 10 dB of the floor) |
-| orange | louder | louder than the first file by more than `--dead` dB |
+| strong orange | adds | energy where the first file has almost none (within 10 dB of the floor) |
+| light orange | louder | louder than the first file by more than `--dead` dB |
 | grey | same | within +-`--dead` dB (default 3) |
-| darker blue | quieter | quieter by more than `--dead` dB |
-| light blue | lacks | the first file has energy here that this file almost lacks |
+| light blue | quieter | quieter by more than `--dead` dB |
+| strong blue | lacks | the first file has energy here that this file almost lacks |
 
-The names and colours follow the spectrogram comparison in nih-faust-jit, except that "lacks"
-is bright: when matching a recording, a missing partial matters as much as an extra one. The
+The names follow the spectrogram comparison in nih-faust-jit. The colours are one scale: blue
+on the first file's side, orange on the other's, light for the milder categories, grey in the
+middle, so the eye reads "which side" first and "how much" second. The
 legend gives each category's share of the sounding cells and the frequency band holding the
 middle half of it.
 
-Here: the model's third harmonic (660 Hz) is louder from 0.1 s on (orange) and keeps ringing
-after the reference's has died away, so it turns magenta ("adds") from about 1.45 s. Its brighter
-formant adds upper harmonics (magenta, 1-6 kHz) in the first 0.3 s. The fundamental and the
+Here: the model's third harmonic (660 Hz) is louder from 0.1 s on (light orange) and keeps ringing
+after the reference's has died away, so it turns strong orange ("adds") from about 1.45 s. Its brighter
+formant adds upper harmonics (strong orange, 1-6 kHz) in the first 0.3 s. The fundamental and the
 low harmonics are grey: unchanged within 3 dB. The reference's noise is below the -65 dB floor,
 so it does not show as "lacks". Cells outside the overlap (the 15 ms shift pads the end) are
 left out.
