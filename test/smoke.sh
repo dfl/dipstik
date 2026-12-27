@@ -80,6 +80,10 @@ check "plot run from another dir"        0 sh -c "cd / && $DIP plot wave --out=$
 check "plot unknown kind is usage error" 2 $DIP plot spectro --out=$PD/z.png test/sine_440w.wav
 check "plot --out with two kinds errors" 2 $DIP plot stft,wave --out=$PD/z.png test/sine_440w.wav
 check "plot missing file errors"         1 $DIP plot stft --out=$PD/z.png test/nope.wav
+check "plot diff,ltas,env"               0 sh -c "$DIP plot diff,ltas,env --out-dir=$PD --numbered test/sine_440w.wav test/stereo_440_880.wav --f0=440 && test -s $PD/03-diff.png && test -s $PD/04-ltas.png && test -s $PD/05-env.png"
+check "plot env without f0 errors"       2 $DIP plot env --out=$PD/z.png test/sine_440w.wav
+check "plot diff with one file errors"   2 $DIP plot diff --out=$PD/z.png test/sine_440w.wav
+check "analysis unit tests"              0 julia --startup-file=no --project=$PWD $PWD/test/analysis_test.jl
 rm -rf "$PD"
 
 echo "----"

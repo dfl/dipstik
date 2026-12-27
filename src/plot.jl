@@ -1,37 +1,50 @@
 # dipstik plot: comparison plots. Included by dipstik.jl only for `dipstik.jl plot ...`, so the
-# checks never load CairoMakie. Uses load_channels / select_channel from dipstik.jl.
+# checks never load CairoMakie. Uses load_channels / select_channel / cepstrum code from dipstik.jl
+# and the functions in analysis.jl.
 #
-#   julia dipstik.jl plot stft,wave --out-dir=DIR [--numbered] ref.wav a.wav b.wav[@t0] ...
+#   julia dipstik.jl plot stft,wave,diff,ltas,env --out-dir=DIR [--numbered] ref.wav a.wav b.wav[@t0] ...
 #   julia dipstik.jl plot stft --out=x.png real.wav@12.3 model.wav@0.5 --len=1.5 --win=30 --f0=98.2
 #
-# Files are drawn in the order given (put the reference first); the label is the file name
-# without extension. @t0 = seconds where that file's window starts.
+# Files are drawn in the order given (put the reference first; diff and ltas compare every file
+# with the first); the label is the file name without extension. @t0 = start in seconds.
 
 using CairoMakie
+include(joinpath(@__DIR__, "analysis.jl"))
 
-const PLOT_KINDS = ["stft", "wave"]
+const PLOT_KINDS = ["stft", "wave", "diff", "ltas", "env"]
 const PLOT_NUMBER = Dict("stft" => 1, "wave" => 2, "diff" => 3, "ltas" => 4, "env" => 5)
 const PLOT_MAX_W = 2200   # px; keeps images readable when opened as a picture
 const ENV_COLOR = :darkorange
 const WAVE_COLOR = "#2b6cb0"
+const FILE_STYLES = [:solid, :dash, :dot, :dashdot, :dashdotdot]
+const FILE_COLORS = Makie.wong_colors()
+const HZ_TICKS = [50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]
+
+hz_label(v) = v >= 1000 ? "$(v ÷ 1000)k" : "$v"
+log_ticks(lo, hi) = (t = filter(v -> lo <= v <= hi, HZ_TICKS); (log10.(t), hz_label.(t)))
 
 function plot_usage()
     println(stderr, """
 Usage: julia dipstik.jl plot <kind[,kind..]> (--out=FILE | --out-dir=DIR [--numbered]) file[@t0] ...
-Kinds: $(join(PLOT_KINDS, ", "))
+Kinds: stft (side-by-side STFT), wave (stacked waveforms), diff (each file minus the first, dB,
+       aligned and gain-matched), ltas (long-term spectrum + true envelope, difference to the first),
+       env (harmonic levels vs time; needs --f0)
   --len=S        seconds from each t0 (default: to the end)
   --win=30       STFT window ms (5-10 clicks/attacks, 20-30 fast notes, 60+ single partials)
   --fmax=5000    top of the linear STFT panel (Hz)
-  --floor=65     dB range below each file's loudest bin
-  --f0=HZ[,HZ]   label the linear STFT axis in harmonics (one per file, last one repeats)
+  --floor=65     dB range below each file's loudest bin (stft, diff mask, env)
+  --f0=HZ[,HZ]   fundamental per file (last one repeats): stft axis in harmonics, ltas lifter, env
   --zoom=LEN@T   wave: add a zoomed column, LEN seconds from T
+  --range=20     diff: colour range +-dB
+  --no-align     diff: do not align by cross-correlation
+  --nh=6         env: number of harmonics
   --channel=mid  left|right|mid|side for stereo files""")
 end
 
 function parse_plot_args(args)
     o = Dict{Symbol,Any}(:kinds => String[], :files => String[], :out => nothing, :out_dir => nothing,
         :numbered => false, :len => 0.0, :win => 30.0, :fmax => 5000.0, :floor => 65.0, :f0 => Float64[],
-        :zoom => nothing, :channel => "mid")
+        :zoom => nothing, :channel => "mid", :range => 20.0, :align => true, :nh => 6)
     isempty(args) && (plot_usage(); exit(2))
     o[:kinds] = String.(split(args[1], ","))
     for k in o[:kinds]
@@ -42,10 +55,13 @@ function parse_plot_args(args)
         if key == "--out"; o[:out] = val
         elseif key == "--out-dir"; o[:out_dir] = val
         elseif a == "--numbered"; o[:numbered] = true
+        elseif a == "--no-align"; o[:align] = false
         elseif key == "--len"; o[:len] = parse(Float64, val)
         elseif key == "--win"; o[:win] = parse(Float64, val)
         elseif key == "--fmax"; o[:fmax] = parse(Float64, val)
         elseif key == "--floor"; o[:floor] = parse(Float64, val)
+        elseif key == "--range"; o[:range] = parse(Float64, val)
+        elseif key == "--nh"; o[:nh] = parse(Int, val)
         elseif key == "--f0"; o[:f0] = parse.(Float64, split(val, ","))
         elseif key == "--zoom"
             l, _, t = rpartition_at(val)
@@ -64,6 +80,12 @@ function parse_plot_args(args)
     if o[:out] !== nothing && length(o[:kinds]) > 1
         println(stderr, "Error: --out takes one kind; use --out-dir for several"); exit(2)
     end
+    if "env" in o[:kinds] && isempty(o[:f0])
+        println(stderr, "Error: env needs --f0"); exit(2)
+    end
+    if any(k -> k in ("diff",), o[:kinds]) && length(o[:files]) < 2
+        println(stderr, "Error: diff needs at least two files"); exit(2)
+    end
     return o
 end
 
@@ -77,6 +99,8 @@ function rpartition_at(s)
     i === nothing ? (s, "", "") : (s[1:i-1], "@", s[i+1:end])
 end
 
+f0_for(o, j) = isempty(o[:f0]) ? nothing : o[:f0][min(j, end)]
+
 # path[@t0] -> (label, mono signal from t0 for len seconds, sr, t0)
 function load_for_plot(spec, o)
     path, at, t = rpartition_at(spec)
@@ -88,54 +112,7 @@ function load_for_plot(spec, o)
     x = select_channel(m, o[:channel])
     a = clamp(floor(Int, t0 * sr) + 1, 1, length(x))
     b = o[:len] > 0 ? min(length(x), a + floor(Int, o[:len] * sr) - 1) : length(x)
-    label = splitext(basename(path))[1]
-    return (label=label, x=x[a:b], sr=Float64(sr), t0=t0)
-end
-
-# Hann-windowed STFT in dB, 0 dB at the loudest bin. Hop = N/16 as in stft_ab.py.
-function stft_db(x, sr, win_ms)
-    n = max(32, round(Int, win_ms * sr / 1000))
-    hop = max(1, n ÷ 16)
-    nfft = max(8192, nextpow(2, n))
-    w = 0.5 .- 0.5 .* cos.(2π .* (0:n-1) ./ n)
-    xp = vcat(zeros(n ÷ 2), x, zeros(n))
-    nfr = max(1, (length(xp) - n) ÷ hop + 1)
-    buf = zeros(nfft)
-    p = plan_rfft(buf)
-    d = Matrix{Float32}(undef, nfr, nfft ÷ 2 + 1)
-    for k in 1:nfr
-        fill!(buf, 0)
-        s = (k - 1) * hop
-        @views buf[1:n] .= xp[s+1:s+n] .* w
-        d[k, :] .= 20 .* log10.(abs.(p * buf) .+ 1e-9)
-    end
-    d .-= maximum(d)
-    t = ((0:nfr-1) .* hop) ./ sr
-    f = (0:nfft÷2) .* (sr / nfft)
-    return t, collect(f), d
-end
-
-# Max-pool frames so the image has at most `cols` columns (keeps transients visible).
-function pool_frames(t, d, cols)
-    step = max(1, ceil(Int, size(d, 1) / cols))
-    step == 1 && return t, d
-    idx = 1:step:size(d, 1)
-    dd = reduce(vcat, [maximum(d[i:min(i + step - 1, end), :], dims=1) for i in idx])
-    return t[idx], dd
-end
-
-# Resample bins onto a log-frequency grid (max over the bins each cell covers).
-function log_grid(f, d, fmin, fmax, nbins)
-    edges = exp.(range(log(fmin), log(fmax), length=nbins + 1))
-    out = Matrix{Float32}(undef, size(d, 1), nbins)
-    for j in 1:nbins
-        lo = searchsortedfirst(f, edges[j])
-        hi = max(lo, searchsortedlast(f, edges[j+1]))
-        lo = min(lo, length(f)); hi = min(hi, length(f))
-        out[:, j] = maximum(@view(d[:, lo:hi]), dims=2)
-    end
-    centers = sqrt.(edges[1:end-1] .* edges[2:end])
-    return log10.(centers), out
+    return (label=splitext(basename(path))[1], x=x[a:b], sr=Float64(sr), t0=t0)
 end
 
 function plot_stft(sigs, out, o)
@@ -145,29 +122,19 @@ function plot_stft(sigs, out, o)
     for (j, s) in enumerate(sigs)
         t, f, d = stft_db(s.x, s.sr, o[:win])
         t, d = pool_frames(t, d, 1200)
-        h = isempty(o[:f0]) ? 1.0 : o[:f0][min(j, end)]
+        h = something(f0_for(o, j), 1.0)
         m = f .<= o[:fmax]
         title = "$(s.label) @$(round(s.t0, digits=3)) s, $(o[:win]) ms" * (h != 1.0 ? ", harmonics of $h Hz" : "")
         ax = Axis(fig[1, j], title=title, ylabel=h != 1.0 ? "harmonic" : "Hz")
         heatmap!(ax, t, f[m] ./ h, d[:, m], colormap=:magma, colorrange=(-o[:floor], 0))
         lf, ld = log_grid(f, d, 30.0, s.sr / 2, 320)
-        ticks = filter(v -> 30 <= v <= s.sr / 2, [50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000])
-        ax2 = Axis(fig[2, j], xlabel="s", ylabel="Hz (log)",
-            yticks=(log10.(ticks), [v >= 1000 ? "$(v ÷ 1000)k" : "$v" for v in ticks]))
+        ax2 = Axis(fig[2, j], xlabel="s", ylabel="Hz (log)", yticks=log_ticks(30, s.sr / 2))
         heatmap!(ax2, t, lf, ld, colormap=:magma, colorrange=(-o[:floor], 0))
         linkxaxes!(ax, ax2)
     end
     rowsize!(fig.layout, 2, Relative(0.32))
     Label(fig[0, :], "STFT, each file 0 dB at its loudest bin, floor -$(o[:floor]) dB", fontsize=16)
     save(out, fig, px_per_unit=1)
-end
-
-function env_db(x, sr; win_ms=10.0, hop_ms=5.0)
-    n = max(1, round(Int, win_ms * sr / 1000)); h = max(1, round(Int, hop_ms * sr / 1000))
-    length(x) < n && return [0.0], [-120.0]
-    starts = 1:h:length(x)-n+1
-    e = [20 * log10(sqrt(sum(abs2, @view x[s:s+n-1]) / n) + 1e-12) for s in starts]
-    return (collect(starts) .- 1 .+ n / 2) ./ sr, e
 end
 
 # Min/max per block, so long files draw as a filled band at the right peak level.
@@ -214,6 +181,124 @@ function plot_wave(sigs, out, o)
     save(out, fig, px_per_unit=1)
 end
 
+# RMS over frames within 35 dB of the loudest, so silence does not set the gain.
+function gated_rms(x, sr)
+    _, e = env_db(x, sr)
+    keep = e .> maximum(e) - 35
+    sqrt(mean(10 .^ (e[keep] ./ 10)))
+end
+
+# Each file minus the first: aligned (cross-correlation), gain-matched (gated RMS), STFT power
+# averaged on a 1/12-octave grid; cells where both are below the floor are left blank.
+function plot_diff(sigs, out, o)
+    base = sigs[1]; others = sigs[2:end]; n = length(others)
+    colw = min(700, PLOT_MAX_W ÷ n)
+    fig = Figure(size=(colw * n + 90, 900), fontsize=14)
+    fhi = base.sr / 2 * 0.95
+    nb = round(Int, 12 * log2(fhi / 30))
+    tb, fb, db = stft_db(base.x, base.sr, o[:win]; normalize=false)
+    lfb, gb = log_grid(fb, db, 30.0, fhi, nb; op=power_mean_db)
+    hm = nothing
+    for (j, s) in enumerate(others)
+        s.sr == base.sr || error("diff needs equal sample rates: $(base.label) $(base.sr), $(s.label) $(s.sr)")
+        lag = o[:align] ? align_lag(base.x, s.x, s.sr) : 0
+        y = shift_signal(s.x, lag, length(base.x))
+        g = 20 * log10(gated_rms(base.x, base.sr) / (gated_rms(y, s.sr) + 1e-12))
+        y = y .* 10^(g / 20)
+        _, fy, dy = stft_db(y, s.sr, o[:win]; normalize=false)
+        _, gy = log_grid(fy, dy, 30.0, fhi, nb; op=power_mean_db)
+        top = max(maximum(gb), maximum(gy))
+        d = Float32.(gy .- gb)
+        d[(gb .< top - o[:floor]) .& (gy .< top - o[:floor])] .= NaN32
+        t, dp = pool_frames(tb, d, 800; op=(v; dims) -> mapslices(c -> (q = filter(!isnan, c); isempty(q) ? NaN32 : mean(q)), v, dims=dims))
+        title = "$(s.label) - $(base.label): shifted $(round(1000 * lag / s.sr, digits=1)) ms, gain $(round(g, digits=1)) dB"
+        ax = Axis(fig[1, j], title=title, ylabel="Hz (log)", yticks=log_ticks(30, fhi), xlabel="s")
+        hm = heatmap!(ax, t, lfb, dp, colormap=Reverse(:RdBu), colorrange=(-o[:range], o[:range]), nan_color=:gray90)
+        minn = max(3, round(Int, 0.05 * size(d, 1)))   # median only where enough frames have data
+        prof = [(q = filter(!isnan, d[:, k]); length(q) < minn ? NaN : median(q)) for k in 1:nb]
+        ax2 = Axis(fig[2, j], xlabel="Hz", ylabel="median dB", xticks=log_ticks(30, fhi),
+            limits=(extrema(lfb), (-o[:range], o[:range])))
+        hlines!(ax2, [0], color=:black, linewidth=0.8)
+        lines!(ax2, lfb, prof, color=:black, linewidth=1.5)
+    end
+    Colorbar(fig[1, n+1], hm, label="dB (red: louder than $(base.label))")
+    rowsize!(fig.layout, 2, Relative(0.28))
+    Label(fig[0, :], "difference to $(base.label), $(o[:win]) ms STFT, 1/12 octave; grey: both below -$(o[:floor]) dB", fontsize=16)
+    save(out, fig, px_per_unit=1)
+end
+
+# f0 for the lifter: --f0, else the cepstral pitch of the file (dipstik.jl).
+function f0_or_estimate(s, o, j)
+    f = f0_for(o, j)
+    f !== nothing && return f, false
+    pk = maximum(abs, s.x)
+    ai = something(findfirst(v -> abs(v) > 0.01pk, s.x), 1)
+    cep = compute_cepstrum(s.x, s.sr, attack_idx=ai)
+    p = cepstral_pitch(cep, s.sr)
+    return (p === nothing || !isfinite(p)) ? 200.0 : p, true
+end
+
+# Long-term spectrum (thin) and true envelope (thick) per file, offset so the envelopes agree
+# on average over 200-2000 Hz; below: each envelope minus the first.
+function plot_ltas(sigs, out, o)
+    fig = Figure(size=(1300, 950), fontsize=14)
+    fhi = minimum(s.sr for s in sigs) / 2
+    ax = Axis(fig[1, 1], xscale=log10, ylabel="dB (offset)", xticks=(Float64.(filter(v -> v <= fhi, HZ_TICKS)), hz_label.(filter(v -> v <= fhi, HZ_TICKS))),
+        title="long-term spectrum (thin) and true envelope (thick, from 0.8 f0 up); offset to agree over 200-2000 Hz")
+    ax2 = Axis(fig[2, 1], xscale=log10, xlabel="Hz", ylabel="dB vs $(sigs[1].label)", xticks=ax.xticks[])
+    linkxaxes!(ax, ax2)
+    envs = []
+    labels = String[]
+    for (j, s) in enumerate(sigs)
+        f, L = ltas_db(s.x, s.sr)
+        f0, est = f0_or_estimate(s, o, j)
+        E = true_envelope(L, envelope_order(s.sr, f0))
+        m = (f .>= 200) .& (f .<= 2000)
+        off = -mean(E[m])
+        c = FILE_COLORS[mod1(j, length(FILE_COLORS))]
+        k = f .>= 30
+        ke = f .>= max(30, 0.8 * f0)   # below f0 there are no harmonics: the envelope is extrapolation
+        lines!(ax, f[k], L[k] .+ off, color=(c, 0.35), linewidth=0.6)
+        lines!(ax, f[ke], E[ke] .+ off, color=c, linewidth=2.2, label="$(s.label) (f0 $(round(f0, digits=1)) Hz$(est ? ", estimated" : ""))")
+        push!(envs, (f, ifelse.(ke, E .+ off, NaN)))
+    end
+    f1, E1 = envs[1]
+    hlines!(ax2, [0], color=:black, linewidth=0.8)
+    for j in 2:length(envs)
+        f, E = envs[j]
+        length(f) == length(f1) || continue
+        k = f .>= 30
+        lines!(ax2, f[k], E[k] .- E1[k], color=FILE_COLORS[mod1(j, length(FILE_COLORS))], linewidth=2)
+    end
+    axislegend(ax, position=:lb)
+    xlims!(ax, 30, fhi)
+    rowsize!(fig.layout, 2, Relative(0.32))
+    save(out, fig, px_per_unit=1)
+end
+
+# Harmonic levels vs time: colour = harmonic, line style = file; decay rates (dB/s) below.
+function plot_env(sigs, out, o)
+    nh = o[:nh]
+    fig = Figure(size=(1400, 800), fontsize=14)
+    ax = Axis(fig[1, 1], xlabel="s", ylabel="dB re loudest harmonic", title="harmonic levels, 60 ms window, 10 ms hop, peak within +-40 cents of k f0")
+    tracks = [harmonic_tracks(s.x, s.sr, f0_for(o, j); nh=nh) for (j, s) in enumerate(sigs)]
+    top = maximum(maximum(L) for (_, L) in tracks)
+    hcol = Makie.categorical_colors(:tab10, max(nh, 2))
+    for (j, (t, L)) in enumerate(tracks)
+        for k in 1:nh
+            lines!(ax, t, L[:, k] .- top, color=hcol[k], linestyle=FILE_STYLES[mod1(j, length(FILE_STYLES))], linewidth=1.6)
+        end
+    end
+    ylims!(ax, -o[:floor], 3)
+    hl = [LineElement(color=hcol[k], linewidth=3) for k in 1:nh]
+    fl = [LineElement(color=:black, linestyle=FILE_STYLES[mod1(j, length(FILE_STYLES))], linewidth=2) for j in eachindex(sigs)]
+    Legend(fig[1, 2], [hl, fl], [["h$k" for k in 1:nh], ["$(s.label) (f0 $(f0_for(o, j)))" for (j, s) in enumerate(sigs)]], ["harmonic", "file"])
+    rows = ["$(rpad(s.label, 12)) " * join([isnan(r) ? "   -  " : lpad(string(round(Int, r)), 6) for r in decay_rates(tracks[j]...)], "") for (j, s) in enumerate(sigs)]
+    Label(fig[2, 1:2], "decay dB/s, single notes only (fit from each peak, within 45 dB)   " * join(["h$k" for k in 1:nh], "    ") * "\n" * join(rows, "\n"),
+        font="DejaVu Sans Mono", justification=:left, halign=:left, fontsize=13)
+    save(out, fig, px_per_unit=1)
+end
+
 function plot_main(args)
     o = parse_plot_args(args)
     sigs = try
@@ -226,8 +311,16 @@ function plot_main(args)
     for k in o[:kinds]
         name = o[:numbered] ? @sprintf("%02d-%s.png", PLOT_NUMBER[k], k) : "$k.png"
         out = o[:out] !== nothing ? o[:out] : joinpath(o[:out_dir], name)
-        k == "stft" && plot_stft(sigs, out, o)
-        k == "wave" && plot_wave(sigs, out, o)
+        try
+            k == "stft" && plot_stft(sigs, out, o)
+            k == "wave" && plot_wave(sigs, out, o)
+            k == "diff" && plot_diff(sigs, out, o)
+            k == "ltas" && plot_ltas(sigs, out, o)
+            k == "env" && plot_env(sigs, out, o)
+        catch e
+            println(stderr, "Error ($k): " * (e isa ErrorException ? e.msg : sprint(showerror, e)))
+            return 1
+        end
         println(out)
     end
     return 0
