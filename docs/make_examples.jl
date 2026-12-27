@@ -27,5 +27,10 @@ src = mktempdir()
 ref = joinpath(src, "ref.wav"); model = joinpath(src, "model.wav")
 wavwrite(note(formant=1200, noise=0.004), ref, Fs=SR)
 wavwrite(note(formant=2000, delay=0.015, h3tau=0.6), model, Fs=SR)
+# a "refactor" of ref that should not change the sound: the same note stored as 16-bit
+wavwrite(note(formant=1200, noise=0.004), joinpath(src, "ref16.wav"), Fs=SR, nbits=16, compression=WAV.WAVE_FORMAT_PCM)
+wavwrite(note(formant=1200, noise=0.004), ref, Fs=SR, nbits=32, compression=WAV.WAVE_FORMAT_IEEE_FLOAT)
 dip = joinpath(@__DIR__, "..", "dipstik.jl")
 run(`julia --startup-file=no $dip plot stft,wave,diff,ltas,env --out-dir=$dir ref.wav model.wav --f0=220 --win=40 --fmax=4000 --zoom=0.05@0.0` |> x -> setenv(x; dir=src))
+run(setenv(`julia --startup-file=no $dip plot residual --out-dir=$dir ref.wav ref16.wav`; dir=src))
+

@@ -86,6 +86,9 @@ partial dies?"
 | `--tolerance-db=1` | allowed dB deviation for peak and RMS |
 | `--assert-cepstral=N` | fail if the cepstral distance (overall spectral shape) exceeds N |
 
+The distance itself is always in the JSON (`reference.cepstral_distance`), so there is no
+need to assert a tiny threshold just to see the number.
+
 The comparison looks at several things, so a regression can't slip through by matching only
 the envelope and loudness:
 

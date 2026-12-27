@@ -11,8 +11,8 @@
 using CairoMakie
 include(joinpath(@__DIR__, "analysis.jl"))
 
-const PLOT_KINDS = ["stft", "wave", "diff", "ltas", "env"]
-const PLOT_NUMBER = Dict("stft" => 1, "wave" => 2, "diff" => 3, "ltas" => 4, "env" => 5)
+const PLOT_KINDS = ["stft", "wave", "diff", "ltas", "env", "residual"]
+const PLOT_NUMBER = Dict("stft" => 1, "wave" => 2, "diff" => 3, "ltas" => 4, "env" => 5, "residual" => 6)
 const PLOT_MAX_W = 2200   # px; keeps images readable when opened as a picture
 const ENV_COLOR = :darkorange
 const WAVE_COLOR = "#2b6cb0"
@@ -28,7 +28,8 @@ function plot_usage()
 Usage: julia dipstik.jl plot <kind[,kind..]> (--out=FILE | --out-dir=DIR [--numbered]) file[@t0] ...
 Kinds: stft (side-by-side STFT), wave (stacked waveforms), diff (each file minus the first, dB,
        aligned and gain-matched), ltas (long-term spectrum + true envelope, difference to the first),
-       env (harmonic levels vs time; needs --f0)
+       env (harmonic levels vs time; needs --f0), residual (each file minus the first,
+       sample by sample, for renders that should be nearly identical)
   --len=S        seconds from each t0 (default: to the end)
   --win=30       STFT window ms (5-10 clicks/attacks, 20-30 fast notes, 60+ single partials)
   --fmax=5000    top of the linear STFT panel (Hz)
@@ -83,8 +84,10 @@ function parse_plot_args(args)
     if "env" in o[:kinds] && isempty(o[:f0])
         println(stderr, "Error: env needs --f0"); exit(2)
     end
-    if any(k -> k in ("diff",), o[:kinds]) && length(o[:files]) < 2
-        println(stderr, "Error: diff needs at least two files"); exit(2)
+    for k in ("diff", "residual")
+        if k in o[:kinds] && length(o[:files]) < 2
+            println(stderr, "Error: $k needs at least two files"); exit(2)
+        end
     end
     return o
 end
@@ -311,6 +314,44 @@ function plot_env(sigs, out, o)
     save(out, fig, px_per_unit=1)
 end
 
+# Each file minus the first, sample by sample, after alignment and without gain matching:
+# for refactors, bug fixes and optimisations that should not change the sound.
+function plot_residual(sigs, out, o)
+    base = sigs[1]; others = sigs[2:end]; n = length(others)
+    colw = min(700, PLOT_MAX_W ÷ n)
+    fig = Figure(size=(colw * n, 850), fontsize=14)
+    rfloor = o[:floor] + 55   # residuals live far below the signal
+    for (j, s) in enumerate(others)
+        s.sr == base.sr || error("residual needs equal sample rates: $(base.label) $(base.sr), $(s.label) $(s.sr)")
+        r = residual_stats(base.x, s.x, s.sr)
+        t = ((r.a:r.b) .- 1) ./ s.sr
+        verdict = r.identical ? "identical" :
+            @sprintf("residual %.1f dB RMS, %.1f dB peak re %s", r.rms_db, r.peak_db, base.label)
+        warn = r.corr < 0.9 ? @sprintf("  (corr %.3f: not sample-close, use diff)", r.corr) : @sprintf("  (corr %.5f)", r.corr)
+        title = "$(s.label) - $(base.label): shift $(r.lag) samples; " * verdict * warn
+        ax = Axis(fig[1, j], title=title, titlesize=13, ylabel="residual", xlabel="s")
+        if r.identical
+            text!(ax, 0.5, 0.5, text="bit-identical after the shift", space=:relative, align=(:center, :center), fontsize=18)
+            hidedecorations!(ax)
+        else
+            tb, lo, hi = minmax_band(r.residual, s.sr, 3000)
+            band!(ax, tb .+ t[1], lo, hi, color=:firebrick)
+            xlims!(ax, t[1], t[end])
+            ax2 = Axis(fig[2, j], xlabel="s", ylabel="Hz (log)", title="residual STFT, dB re $(base.label)'s loudest bin")
+            _, _, dref = stft_db(base.x, base.sr, o[:win]; normalize=false)
+            tr, fr, dr = stft_db(r.residual, s.sr, o[:win]; normalize=false)
+            dr .-= maximum(dref)
+            tr, dr = pool_frames(tr, dr, 1200)
+            lf, ld = log_grid(fr, dr, 30.0, s.sr / 2, 320)
+            ax2.yticks = log_ticks(30, s.sr / 2)
+            hm = heatmap!(ax2, tr .+ t[1], lf, ld, colormap=:magma, colorrange=(-rfloor, 0))
+            j == n && Colorbar(fig[2, n+1], hm, label="dB")
+        end
+    end
+    Label(fig[0, :], "sample-by-sample difference to $(base.label) (aligned, no gain matching)", fontsize=16)
+    save(out, fig, px_per_unit=1)
+end
+
 function plot_main(args)
     o = parse_plot_args(args)
     sigs = try
@@ -329,6 +370,7 @@ function plot_main(args)
             k == "diff" && plot_diff(sigs, out, o)
             k == "ltas" && plot_ltas(sigs, out, o)
             k == "env" && plot_env(sigs, out, o)
+            k == "residual" && plot_residual(sigs, out, o)
         catch e
             println(stderr, "Error ($k): " * (e isa ErrorException ? e.msg : sprint(showerror, e)))
             return 1

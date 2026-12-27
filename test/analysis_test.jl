@@ -79,3 +79,14 @@ end
     @test length(lf) == 100 && size(ld) == (3, 100)
     @test issorted(lf)
 end
+
+@testset "residual_stats" begin
+    x = 0.5 .* sin.(2π * 440 .* tt(0.5))
+    r = residual_stats(x, x, SR)
+    @test r.identical && r.lag == 0
+    y = vcat(zeros(37), x .+ 1e-3 .* sin.(2π * 3000 .* tt(0.5)))[1:length(x)]
+    r = residual_stats(x, y, SR)
+    @test r.lag == 37
+    @test r.corr > 0.99
+    @test isapprox(r.rms_db, 20 * log10(1e-3 / 0.5), atol=1.5)   # -54 dB re x
+end

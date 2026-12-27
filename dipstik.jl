@@ -1,6 +1,6 @@
 #!/usr/bin/env julia
 # dipstik.jl - Audio analysis tool for DSP development
-# Schema version: 1.1
+# Schema version: 1.2
 #
 # Usage:
 #   julia dipstik.jl <file.wav> [options]
@@ -985,6 +985,15 @@ function check_reference(opts, time_results, freq_results, output_cep, output_sr
     # Cepstral distance: a single scalar capturing overall spectral-shape
     # difference (catches rebalancing that peak-presence misses). Opt-in via
     # --assert-cepstral=MAX. Requires matching sample rates to be index-comparable.
+    # Report the distance whenever a reference is given (JSON `reference`), assert only on request.
+    ref_dist = nothing
+    if output_sr == ref_sr
+        ref_attack_c = max(1, Int(round(ref_time["attack_time_ms"] * ref_sr / 1000)))
+        ref_dist = cepstral_distance(output_cep, compute_cepstrum(ref_samples, ref_sr, attack_idx=ref_attack_c))
+    end
+    opts[:ref_info] = Dict{String,Any}("file" => opts[:reference], "sample_rate" => ref_sr, "cepstral_distance" => ref_dist,
+        "peak_db" => ref_time["peak_db"], "rms_db" => ref_time["rms_db"])
+
     if opts[:assert_cepstral] !== nothing
         if output_sr != ref_sr
             push!(failures, (assertion="assert_cepstral", expected=opts[:assert_cepstral], actual=nothing, message=@sprintf("cepstral distance needs matching sr (%.0f vs %.0f)", output_sr, ref_sr)))
@@ -1076,7 +1085,7 @@ function print_json(opts, time_results, freq_results, stft_results, freq_verific
     result = Dict{String,Any}()
 
     # Schema version for forward compatibility
-    result["schema_version"] = "1.1"
+    result["schema_version"] = "1.2"
 
     if comparison !== nothing
         result["comparison"] = comparison
@@ -1090,6 +1099,7 @@ function print_json(opts, time_results, freq_results, stft_results, freq_verific
         result["n_channels"] = max(1, length(channels))
         result["channel"] = isempty(channels) ? "mono" : opts[:channel]
         result["channels"] = channels
+        result["reference"] = get(opts, :ref_info, nothing)
         result["status"] = status  # "PASS" | "WARN" | "FAIL"
         result["summary"] = summary_text
         result["score"] = opts[:score] ? score : nothing
@@ -1294,7 +1304,7 @@ Usage:
 
 Options:
   --verbose          Full output (default: one-line summary)
-  --json             JSON output (schema v1.1)
+  --json             JSON output (schema v1.2)
   --score            Include quality score (0.0-1.0)
   --ffmpeg           Include ffmpeg cross-validation
   --f32              Raw 32-bit float input (mono)

@@ -164,3 +164,24 @@ function decay_rates(t, L; range_db=45.0)
         sum((tt .- tm) .* (vv .- mean(vv))) / sum(abs2, tt .- tm)
     end
 end
+
+# Two renders that should be (nearly) sample-identical: align, subtract, measure.
+# No gain matching: a level change is a real difference here. Returns lag (samples, y late),
+# waveform correlation, residual RMS and peak in dB re x, `identical`, the residual and the
+# overlap range [a, b] in x's samples.
+function residual_stats(x, y, sr; max_lag=0.5)
+    lag = align_lag(x, y, sr; max_lag=max_lag)
+    ys = shift_signal(y, lag, length(x))
+    a = lag < 0 ? 1 - lag : 1
+    b = min(length(x), length(y) - lag)
+    b > a || error("no overlap after a $(lag)-sample shift")
+    xo = x[a:b]; yo = ys[a:b]
+    r = yo .- xo
+    rmsx = sqrt(mean(abs2, xo)) + 1e-30
+    pkx = maximum(abs, xo) + 1e-30
+    corr = sum(xo .* yo) / (sqrt(sum(abs2, xo) * sum(abs2, yo)) + 1e-30)
+    identical = all(iszero, r)
+    rms_db = identical ? -Inf : 20 * log10(sqrt(mean(abs2, r)) / rmsx)
+    peak_db = identical ? -Inf : 20 * log10(maximum(abs, r) / pkx)
+    return (lag=lag, corr=corr, rms_db=rms_db, peak_db=peak_db, identical=identical, residual=r, a=a, b=b)
+end

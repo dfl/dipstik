@@ -10,7 +10,7 @@ starts, in seconds, so the same event can be lined up in each. The label is the 
 without extension. Several kinds in one call share the startup cost (CairoMakie loads in
 about 4 s); the checks never load it.
 
-`--numbered` names the files `01-stft.png` ... `05-env.png`, in the order you would usually
+`--numbered` names the files `01-stft.png` ... `06-residual.png`, in the order you would usually
 look at them. Stereo files are drawn from `--channel` (default `mid`).
 
 | Option | Used by | Meaning |
@@ -102,3 +102,22 @@ For decay and level questions: which partial rings too long, which starts too lo
 
 Here: h3 decays at -14 dB/s in the model against -35 dB/s in the reference; every other
 harmonic agrees.
+
+## residual: what changed, sample by sample
+
+![residual](img/residual.png)
+
+Each file minus the first, sample by sample, after alignment and **without** gain matching (a
+level change is a real difference here). Top: the residual waveform. Below: its STFT in dB
+relative to the first file's loudest bin, so the colours say how far below the signal the
+difference sits. The title gives the shift in samples, the residual RMS and peak in dB
+relative to the first file, and the waveform correlation.
+
+Only meaningful for two renders that should be (nearly) identical: a refactor, a bug fix, an
+optimisation, a change of sample format. A recording and a model never line up in phase, so
+for them use `diff`; the title says so when the correlation is below 0.9.
+
+Here: the reference stored as 16-bit. The residual is quantisation noise at about half a
+16-bit step, flat across the spectrum, and correlation 1.00000. "bit-identical after the
+shift" is printed when nothing changed at all.
+

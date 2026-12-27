@@ -1,4 +1,4 @@
-# JSON output (schema 1.1)
+# JSON output (schema 1.2)
 
 `--json` prints one object. Every field is always present; arrays may be empty and values may
 be `null`:
@@ -8,14 +8,15 @@ be `null`:
 - a `NOT_FOUND` frequency has `null` `found_hz`, `diff_hz` and `mag_db`
 - `partial_tracking` is empty unless `--partials` or `--assert-partial-decay` is used
 - `channels` is empty for mono input
+- `reference` is `null` without `--reference`
 
 Fields are only ever added. A breaking change bumps `schema_version`. 1.1 added
-`n_channels`, `channel` and `channels`.
+`n_channels`, `channel` and `channels`; 1.2 added `reference`.
 
 ```json
 {
   "status": "PASS",
-  "schema_version": "1.1",
+  "schema_version": "1.2",
   "file": "output.wav",
   "summary": "OK: 131Hz(+0.0dB) 261Hz(-6.8dB) peak=-0.4dB",
   "score": 0.989637,
@@ -26,6 +27,7 @@ Fields are only ever added. A breaking change bumps `schema_version`. 1.1 added
     {"name": "left",  "peak_db": -0.43, "rms": 0.18, "rms_db": -15.0, "dc_offset": 6.4e-06, "n_clipped": 0},
     {"name": "right", "peak_db": -0.51, "rms": 0.17, "rms_db": -15.3, "dc_offset": 5.9e-06, "n_clipped": 0}
   ],
+  "reference": {"file": "golden.wav", "sample_rate": 48000, "cepstral_distance": 0.0272, "peak_db": -17.8, "rms_db": -31.2},
   "time_domain": {
     "peak_db": -0.428983,
     "peak_amplitude": -0.951811,
@@ -68,7 +70,7 @@ Fields are only ever added. A breaking change bumps `schema_version`. 1.1 added
 | Field | Type | Notes |
 |---|---|---|
 | `status` | string | `"PASS"`, `"WARN"` or `"FAIL"` |
-| `schema_version` | string | `"1.1"` |
+| `schema_version` | string | `"1.2"` |
 | `file` | string | input path, or `"-"` for stdin |
 | `summary` | string | the one-line summary |
 | `score` | number or null | 0.0-1.0; `null` unless `--score` |
@@ -76,6 +78,7 @@ Fields are only ever added. A breaking change bumps `schema_version`. 1.1 added
 | `n_channels` | integer | channels in the input |
 | `channel` | string | analysed signal: `"mono"`, or the `--channel` choice |
 | `channels[]` | array | per-channel health (below); empty for mono |
+| `reference` | object or null | with `--reference`: `file`, `sample_rate`, `cepstral_distance` (always computed when the sample rates match, `null` otherwise), and the reference's `peak_db` and `rms_db` |
 
 ## `channels[]`
 

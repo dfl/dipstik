@@ -75,6 +75,10 @@ check "bad channel is usage error"       2 $DIP test/stereo_440_880.wav --channe
 check "reference uses same channel"      0 $DIP test/sine_880w.wav --reference=test/stereo_440_880.wav --channel=right --assert-cepstral=0.05
 check "json lists channels"              0 sh -c "$DIP test/stereo_rclip.wav --json | grep -q '\"n_channels\": 2'"
 
+# Reference info in JSON: the cepstral distance is reported without asserting it
+check "json reports cepstral distance"   0 sh -c "$DIP test/sine_440w.wav --reference=test/sine_880w.wav --json | grep -q '\"cepstral_distance\": 0\.[0-9]'"
+check "json reference null without ref"  0 sh -c "$DIP test/sine_440w.wav --json | grep -q '\"reference\": null'"
+
 # Plots
 PD=$(mktemp -d)
 check "plot stft+wave numbered"          0 sh -c "$DIP plot stft,wave --out-dir=$PD --numbered test/sine_440w.wav test/stereo_440_880.wav@0.1 --f0=440 --zoom=0.02@0.1 && test -s $PD/01-stft.png && test -s $PD/02-wave.png"
@@ -86,6 +90,8 @@ check "plot missing file errors"         2 $DIP plot stft --out=$PD/z.png test/n
 check "plot diff,ltas,env"               0 sh -c "$DIP plot diff,ltas,env --out-dir=$PD --numbered test/sine_440w.wav test/stereo_440_880.wav --f0=440 && test -s $PD/03-diff.png && test -s $PD/04-ltas.png && test -s $PD/05-env.png"
 check "plot env without f0 errors"       2 $DIP plot env --out=$PD/z.png test/sine_440w.wav
 check "plot diff with one file errors"   2 $DIP plot diff --out=$PD/z.png test/sine_440w.wav
+check "plot residual"                    0 sh -c "$DIP plot residual --out=$PD/r.png test/sine_440w.wav test/sine_440w.wav test/stereo_440_880.wav && test -s $PD/r.png"
+check "plot residual with one file errors" 2 $DIP plot residual --out=$PD/z.png test/sine_440w.wav
 check "analysis unit tests"              0 julia --startup-file=no --project=$PWD $PWD/test/analysis_test.jl
 rm -rf "$PD"
 
