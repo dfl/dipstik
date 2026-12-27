@@ -1,6 +1,6 @@
 #!/usr/bin/env julia
 # dipstik.jl - Audio analysis tool for DSP development
-# Schema version: 1.0
+# Schema version: 1.1
 #
 # Usage:
 #   julia dipstik.jl <file.wav> [options]
@@ -18,6 +18,8 @@
 #   --score               Include quality score (0.0-1.0) in output
 #   --ffmpeg              Include ffmpeg astats cross-validation
 #   --f32                 Input is raw 32-bit float (mono)
+#   --channel=mid         Signal analysed in multichannel WAVs: left|right|mid|side (default: mid).
+#                         DC, clipping and silence are always checked on every channel.
 #   --sr=44100            Sample rate for raw input (default: 44100)
 #   --max-duration=30     Max input duration in seconds (default: 30)
 #   --warn-is-fail        Treat warnings as failures (exit 1)
@@ -66,6 +68,8 @@ const CEPSTRUM_NFFT   = 8192    # fixed FFT size so two files' cepstra are compa
 const CEPSTRUM_NCOEFF = 24      # low-quefrency coeffs (excl. c0) used for cepstral distance
 const PITCH_FMIN      = 50.0    # Hz, low end of cepstral pitch search
 const PITCH_FMAX      = 2000.0  # Hz, high end of cepstral pitch search
+const CHANNELS        = ("left", "right", "mid", "side")
+const CHANNEL_NAMES   = ("left", "right")  # names of WAV columns 1, 2; later columns are ch3, ch4, ...
 
 function parse_args(args)
     opts = Dict(
@@ -83,6 +87,7 @@ function parse_args(args)
         :ffmpeg => false,
         :f32 => false,
         :sr => 44100.0,
+        :channel => "mid",
         :max_duration => 30.0,  # seconds, guard against huge streams
         :score => false,
         :warn_is_fail => false,
@@ -135,6 +140,12 @@ function parse_args(args)
             opts[:expect_silence] = true
         elseif arg == "--f32"
             opts[:f32] = true
+        elseif startswith(arg, "--channel=")
+            opts[:channel] = arg[11:end]
+            if !(opts[:channel] in CHANNELS)
+                println(stderr, "Error: --channel must be one of $(join(CHANNELS, "|")), got $(opts[:channel])")
+                exit(2)
+            end
         elseif startswith(arg, "--sr=")
             opts[:sr] = parse(Float64, arg[6:end])
         elseif startswith(arg, "--max-duration=")
@@ -209,18 +220,83 @@ end
 
 # Load samples from a path (WAV or raw f32). Shared by the main input and
 # --compare so both paths get the same existence checks and f32 semantics.
-function load_path(path, opts)
+# All channels as a samples x channels matrix.
+function load_channels(path, opts)
     if !isfile(path)
         error("file not found: $path")
     end
     if opts[:f32]
-        return decode_f32(read(path)), opts[:sr]
+        return reshape(decode_f32(read(path)), :, 1), opts[:sr]
     end
     samples, sr = wavread(path)
     if isempty(samples)
         error("empty WAV file: $path")
     end
-    return vec(Float64.(samples[:, 1])), sr
+    return Float64.(samples), sr
+end
+
+channel_name(i) = i <= length(CHANNEL_NAMES) ? CHANNEL_NAMES[i] : "ch$i"
+
+# The signal that gets analysed. Mono files are used as they are, whatever --channel says.
+function select_channel(m, which)
+    size(m, 2) == 1 && return vec(m[:, 1])
+    l, r = m[:, 1], m[:, 2]
+    which == "left"  && return l
+    which == "right" && return r
+    which == "side"  && return (l .- r) ./ 2
+    return vec(mean(m, dims=2))
+end
+
+function load_path(path, opts)
+    m, sr = load_channels(path, opts)
+    return select_channel(m, opts[:channel]), sr
+end
+
+# Per-channel health (DC, clipping, silence): a downmix or one channel hides a fault in
+# the other (one clipped channel averages below the clip level, opposite DC cancels).
+function analyze_channels(m, sr, opts)
+    size(m, 2) == 1 && return []
+    return [begin
+        x = m[:, i]
+        rms = sqrt(mean(x .^ 2))
+        peak = maximum(abs.(x))
+        Dict{String,Any}(
+            "name" => channel_name(i),
+            "dc_offset" => mean(x),
+            "rms" => rms,
+            "rms_db" => rms > 0 ? 20 * log10(rms) : -Inf,
+            "peak_db" => peak > 0 ? 20 * log10(peak) : -Inf,
+            "n_clipped" => count(v -> abs(v) >= CLIP_THRESHOLD, x),
+        )
+    end for i in 1:size(m, 2)]
+end
+
+function channel_problems(channels, opts)
+    problems = []
+    for c in channels
+        n = c["name"]
+        abs(c["dc_offset"]) > DC_THRESHOLD && push!(problems, (type="dc_offset", value=c["dc_offset"],
+            message=@sprintf("DC offset (%s): %.4f", n, c["dc_offset"]), diagnostic="check highpass filter or integration"))
+        c["n_clipped"] > 0 && push!(problems, (type="clipping", value=c["n_clipped"],
+            message=@sprintf("Clipping (%s): %d samples", n, c["n_clipped"]), diagnostic="reduce output level"))
+        c["rms"] < SILENCE_RMS && !opts[:expect_silence] && push!(problems, (type="silence", value=c["rms"],
+            message=@sprintf("Near silence (%s): RMS=%.6f", n, c["rms"]), diagnostic="channel not reaching output"))
+    end
+    return problems
+end
+
+function channel_failures(channels, opts)
+    failures = []
+    for c in channels
+        n = c["name"]
+        if opts[:assert_no_clip] && c["n_clipped"] > 0
+            push!(failures, (assertion="assert_no_clip", expected=0, actual=c["n_clipped"], message=@sprintf("%d clipped samples (%s)", c["n_clipped"], n)))
+        end
+        if opts[:assert_no_dc] !== nothing && abs(c["dc_offset"]) > opts[:assert_no_dc]
+            push!(failures, (assertion="assert_no_dc", expected=opts[:assert_no_dc], actual=c["dc_offset"], message=@sprintf("DC %.4f (%s) > %.4f", c["dc_offset"], n, opts[:assert_no_dc])))
+        end
+    end
+    return failures
 end
 
 # Load audio from file or stdin
@@ -233,9 +309,9 @@ function load_audio(opts)
         # runaway/never-closing renderer trips the duration check below instead of
         # exhausting memory. cap_bytes is a multiple of 4 to keep frames aligned.
         cap_bytes = (floor(Int, opts[:max_duration] * opts[:sr]) + 1) * 4
-        return decode_f32(read(stdin, cap_bytes)), opts[:sr]
+        return reshape(decode_f32(read(stdin, cap_bytes)), :, 1), opts[:sr]
     end
-    return load_path(opts[:file], opts)
+    return load_channels(opts[:file], opts)
 end
 
 function find_peaks(x; threshold_ratio=0.1, min_distance=5)
@@ -825,8 +901,8 @@ function check_reference(opts, time_results, freq_results, output_cep, output_sr
         error("reference file not found: $(opts[:reference])")
     end
 
-    ref_samples, ref_sr = wavread(opts[:reference])
-    ref_samples = vec(Float64.(ref_samples[:, 1]))
+    ref_m, ref_sr = wavread(opts[:reference])
+    ref_samples = select_channel(Float64.(ref_m), opts[:channel])
     ref_time = analyze_time_domain(ref_samples, ref_sr, decay_db=opts[:decay_db], end_db=opts[:end_db])
 
     # Time metrics compare by percent (--tolerance); level metrics compare by
@@ -992,11 +1068,11 @@ function generate_summary(time_results, freq_results, freq_verification, problem
     end
 end
 
-function print_json(opts, time_results, freq_results, stft_results, freq_verification, problems, failures, score, ffmpeg_results=nothing, comparison=nothing)
+function print_json(opts, time_results, freq_results, stft_results, freq_verification, problems, failures, score, ffmpeg_results=nothing, comparison=nothing, channels=[])
     result = Dict{String,Any}()
 
     # Schema version for forward compatibility
-    result["schema_version"] = "1.0"
+    result["schema_version"] = "1.1"
 
     if comparison !== nothing
         result["comparison"] = comparison
@@ -1007,6 +1083,9 @@ function print_json(opts, time_results, freq_results, stft_results, freq_verific
         summary_text, status = generate_summary(time_results, freq_results, freq_verification, problems, failures)
 
         result["file"] = opts[:file]
+        result["n_channels"] = max(1, length(channels))
+        result["channel"] = isempty(channels) ? "mono" : opts[:channel]
+        result["channels"] = channels
         result["status"] = status  # "PASS" | "WARN" | "FAIL"
         result["summary"] = summary_text
         result["score"] = opts[:score] ? score : nothing
@@ -1214,7 +1293,8 @@ Options:
   --json             JSON output (schema v1.0)
   --score            Include quality score (0.0-1.0)
   --ffmpeg           Include ffmpeg cross-validation
-  --f32              Raw 32-bit float input
+  --f32              Raw 32-bit float input (mono)
+  --channel=mid      Analysed signal for stereo WAVs: left|right|mid|side; DC, clip, silence checked per channel
   --sr=44100         Sample rate for raw input
   --max-duration=30  Max input seconds (default: 30)
   --warn-is-fail     Treat warnings as failures (exit 1)
@@ -1274,12 +1354,15 @@ Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail), 2=usage error""")
         return 1
     end
 
-    samples, sr = try
+    chans, sr = try
         load_audio(opts)
     catch e
         println(stderr, "Error: " * (e isa ErrorException ? e.msg : sprint(showerror, e)))
         return 1
     end
+
+    samples = select_channel(chans, opts[:channel])
+    channels = analyze_channels(chans, sr, opts)
 
     # Guard against huge streams
     duration_s = length(samples) / sr
@@ -1324,6 +1407,17 @@ Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail), 2=usage error""")
 
     problems = detect_problems(time_results, opts)
     failures = check_assertions(opts, time_results, freq_results, freq_verification, stft_results)
+    if !isempty(channels)
+        # Per-channel checks replace the analysed signal's DC / clip / silence ones
+        # (a silent mid with live channels, i.e. cancellation, is kept).
+        silent_mid = any(p -> p.type == "silence", problems) && all(c -> c["rms"] >= SILENCE_RMS, channels)
+        problems = filter(p -> !(p.type in ("dc_offset", "clipping", "silence")), problems)
+        silent_mid && push!(problems, (type="silence", value=time_results["rms"],
+            message=@sprintf("Near silence (%s) while channels are live: they cancel", opts[:channel]), diagnostic="polarity or phase between channels"))
+        append!(problems, channel_problems(channels, opts))
+        failures = filter(f -> !(f.assertion in ("assert_no_clip", "assert_no_dc")), failures)
+        append!(failures, channel_failures(channels, opts))
+    end
 
     # Reference comparison
     ref_failures = try
@@ -1347,7 +1441,7 @@ Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail), 2=usage error""")
 
     # Output
     if opts[:json]
-        print_json(opts, time_results, freq_results, stft_results, freq_verification, problems, failures, score, ffmpeg_results)
+        print_json(opts, time_results, freq_results, stft_results, freq_verification, problems, failures, score, ffmpeg_results, nothing, channels)
     elseif opts[:verbose]
         print_verbose(time_results, freq_results, stft_results, freq_verification, problems, failures, score, ffmpeg_results, opts)
     else

@@ -56,6 +56,22 @@ check "pitch out of band (fails)"      1 $DIP test/harmonic_220.f32 --f32 --asse
 check "cepstral self ~0"               0 $DIP test/sine_440w.wav --reference=test/sine_440w.wav --assert-cepstral=0.05
 check "cepstral shift fails"           1 $DIP test/sine_440w.wav --reference=test/sine_880w.wav --assert-cepstral=0.05
 
+# Stereo: health checks run on every channel
+check "stereo right clip fails no-clip"  1 $DIP test/stereo_rclip.wav --assert-no-clip
+check "stereo opposite DC fails no-dc"   1 $DIP test/stereo_dc.wav --assert-no-dc=0.01
+check "stereo clean passes no-clip/dc"   0 $DIP test/stereo_440_880.wav --assert-no-clip --assert-no-dc=0.01
+check "stereo dead right warns (fail)"   1 $DIP test/stereo_rsilent.wav --warn-is-fail
+check "stereo clean no warning"          0 $DIP test/stereo_440_880.wav --warn-is-fail
+# Stereo: --channel picks the analysed signal (default mid)
+check "channel left has 440"             0 $DIP test/stereo_440_880.wav --channel=left --freqs=440 --strict
+check "channel left lacks 880"           1 $DIP test/stereo_440_880.wav --channel=left --freqs=880 --strict
+check "channel right has 880"            0 $DIP test/stereo_440_880.wav --channel=right --freqs=880 --strict
+check "channel mid has both"             0 $DIP test/stereo_440_880.wav --freqs=440,880 --strict
+check "channel side of dual-mono silent" 0 $DIP test/stereo_dualmono.wav --channel=side --expect-silence --assert-rms=0:0.001
+check "bad channel is usage error"       2 $DIP test/stereo_440_880.wav --channel=centre
+check "reference uses same channel"      0 $DIP test/sine_880w.wav --reference=test/stereo_440_880.wav --channel=right --assert-cepstral=0.05
+check "json lists channels"              0 sh -c "$DIP test/stereo_rclip.wav --json | grep -q '\"n_channels\": 2'"
+
 echo "----"
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

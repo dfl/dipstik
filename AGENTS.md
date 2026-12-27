@@ -101,3 +101,9 @@ frequency_verification[].status: "FOUND" | "NOT_FOUND"
 | `--expect-silence` | Testing bypass/mute paths |
 | `--score` | Optimizing parameters |
 | `--reference=file.wav` | Regression testing against golden |
+
+## Stereo
+
+Stereo WAVs: DC, clipping and silence are checked per channel (`channels` in the JSON);
+the analysis runs on `--channel=mid` by default (`left|right|mid|side`), reference included.
+Use `--channel=left`/`right` when one side carries the instrument and the other the room.

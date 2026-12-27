@@ -2,9 +2,12 @@
 
 Audio assertions for DSP development. Pipe in samples, get pass/fail + diagnostics.
 
-**Mono only.** dipstik analyzes a single channel: for WAV input it uses channel 1,
-and raw `--f32` input is treated as mono. Feeding interleaved stereo as `--f32`
-will misread it (wrong rate/peaks) — deinterleave to a mono channel first.
+**Channels.** For multichannel WAVs, DC offset, clipping and silence are checked on
+every channel (JSON `channels`, problems and assertion messages name the channel), because a
+downmix or a single channel hides a fault in the other. Everything else (frequencies, partials,
+cepstrum, `--reference`, `--compare`) runs on one signal chosen with `--channel=left|right|mid|side`
+(default `mid`); the reference uses the same choice. Raw `--f32` input is mono: deinterleave
+stereo before piping it in.
 
 ## Installation
 
@@ -51,6 +54,7 @@ FAIL: missing 540Hz, end 892ms not in 400:500
 | `--json` | Structured JSON output |
 | `--score` | Include quality score (0.0-1.0) |
 | `--f32` | Raw 32-bit float input (mono) |
+| `--channel=mid` | Analysed signal for multichannel WAVs: `left`, `right`, `mid`, `side` |
 | `--sr=N` | Sample rate for f32 (default: 44100) |
 | `--max-duration=N` | Max input seconds (default: 30) |
 | `--warn-is-fail` | Treat warnings as exit 1 |

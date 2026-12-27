@@ -40,3 +40,18 @@ writewav("sine_440w.wav", 0.5 .* sin.(2π * 440 .* t(n_half)))
 writewav("sine_880w.wav", 0.5 .* sin.(2π * 880 .* t(n_half)))
 
 println("wrote fixtures to $dir")
+
+# Stereo fixtures (WAV, columns = L, R). The faults sit in one channel or cancel
+# in the mid, so a left-only or downmix-only check passes them.
+s440 = 0.5 .* sin.(2π * 440 .* t(n_half))
+s880 = 0.5 .* sin.(2π * 880 .* t(n_half))
+# Right channel clips, left is clean.
+writewav("stereo_rclip.wav", hcat(s440, clamp.(1.5 .* sin.(2π * 440 .* t(n_half)), -1.0, 1.0)))
+# Opposite DC in L and R: cancels in the mid.
+writewav("stereo_dc.wav", hcat(s440 .+ 0.05, s440 .- 0.05))
+# L = 440, R = 880, both clean.
+writewav("stereo_440_880.wav", hcat(s440, s880))
+# Right channel dead.
+writewav("stereo_rsilent.wav", hcat(s440, zeros(n_half)))
+# Dual mono: side is exactly silent.
+writewav("stereo_dualmono.wav", hcat(s440, s440))
