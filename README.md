@@ -1,5 +1,7 @@
 # dipstik
 
+**Ears for your agents.**
+
 Checks and comparison plots for audio that comes out of DSP code.
 
 ```bash
