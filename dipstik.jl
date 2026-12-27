@@ -52,7 +52,11 @@
 #
 # Comparison mode:
 #   --compare <file1> <file2>   Compare two files
+#
+# Plots (loads CairoMakie, about 4 s): julia dipstik.jl plot stft,wave --out-dir=DIR file[@t0] ...
+#   see src/plot.jl
 
+pushfirst!(LOAD_PATH, @__DIR__)  # dipstik's own Project.toml (WAV, FFTW, CairoMakie)
 using WAV
 using FFTW
 using Statistics
@@ -1328,6 +1332,9 @@ Reference:
 Compare:
   --compare f1 f2      Compare two files
 
+Plots:
+  julia dipstik.jl plot stft,wave --out-dir=DIR [--numbered] file[@t0] ...   (see src/plot.jl)
+
 Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail), 2=usage error""")
         return 0
     end
@@ -1463,4 +1470,8 @@ Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail), 2=usage error""")
     end
 end
 
+if !isempty(ARGS) && ARGS[1] == "plot"
+    include(joinpath(@__DIR__, "src", "plot.jl"))
+    exit(Base.invokelatest(plot_main, ARGS[2:end]))
+end
 exit(main())

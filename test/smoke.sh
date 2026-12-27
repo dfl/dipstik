@@ -6,7 +6,7 @@
 set -u
 cd "$(dirname "$0")/.."
 
-DIP="julia dipstik.jl"
+DIP="julia --startup-file=no $PWD/dipstik.jl"
 julia test/gen_fixtures.jl >/dev/null || { echo "fixture gen failed"; exit 1; }
 
 pass=0; fail=0
@@ -71,6 +71,16 @@ check "channel side of dual-mono silent" 0 $DIP test/stereo_dualmono.wav --chann
 check "bad channel is usage error"       2 $DIP test/stereo_440_880.wav --channel=centre
 check "reference uses same channel"      0 $DIP test/sine_880w.wav --reference=test/stereo_440_880.wav --channel=right --assert-cepstral=0.05
 check "json lists channels"              0 sh -c "$DIP test/stereo_rclip.wav --json | grep -q '\"n_channels\": 2'"
+
+# Plots
+PD=$(mktemp -d)
+check "plot stft+wave numbered"          0 sh -c "$DIP plot stft,wave --out-dir=$PD --numbered test/sine_440w.wav test/stereo_440_880.wav@0.1 --f0=440 --zoom=0.02@0.1 && test -s $PD/01-stft.png && test -s $PD/02-wave.png"
+check "plot single --out"                0 sh -c "$DIP plot stft --out=$PD/x.png test/sine_440w.wav --len=0.3 --win=10 --channel=right && test -s $PD/x.png"
+check "plot run from another dir"        0 sh -c "cd / && $DIP plot wave --out=$PD/y.png $PWD/test/sine_440w.wav >/dev/null"
+check "plot unknown kind is usage error" 2 $DIP plot spectro --out=$PD/z.png test/sine_440w.wav
+check "plot --out with two kinds errors" 2 $DIP plot stft,wave --out=$PD/z.png test/sine_440w.wav
+check "plot missing file errors"         1 $DIP plot stft --out=$PD/z.png test/nope.wav
+rm -rf "$PD"
 
 echo "----"
 echo "$pass passed, $fail failed"
