@@ -7,37 +7,33 @@ julia dipstik.jl out.wav --freqs=440 --strict          # is the output healthy, 
 julia dipstik.jl plot stft,diff --out-dir=plots ref.wav model.wav   # how does it differ from the reference?
 ```
 
-## Why
+## What it does
 
-When you change a synth, an effect or a physical model, you usually find out it broke by
-listening. That works until it doesn't: the fault is in one channel, or 20 dB down, or only in
-one note of a phrase, or your ears have adjusted after the fortieth render. dipstik is the
-second pair of ears that does not get tired, and it is fast enough to run after every build.
+**Checks.** Each run looks for DC offset, clipping, silence and an envelope that never closes,
+per channel. You can also assert what you expect:
 
-It earns its keep in two ways.
+- these frequencies are present (`--freqs=540,800 --strict`)
+- a partial decays within a time limit (`--assert-partial-decay`)
+- the peak stays under a level (`--assert-peak`)
+- the spectrum matches a golden render (`--reference=golden.wav --assert-cepstral=0.05`)
 
-**Checks catch the silly breakage before you listen.** Each run looks for DC offset, clipping,
-silence and an envelope that never closes, on every channel, and can assert what you expect:
-these frequencies are present, this partial dies within 120 ms, the peak stays under -1 dBFS,
-the spectrum still looks like the golden render. Things it catches that ears and simple meters
-miss:
+Exit code 0 is pass, 1 is fail, 2 is a usage error. Output is a one-line summary or full JSON.
+Input is a WAV file or raw float samples piped from a renderer.
 
-- One channel clipping while the other is clean. In the test file the right channel has 11,820
-  clipped samples, yet the downmix peaks at -2.5 dBFS and looks fine.
-- A dead oscillator in a "is 440 Hz there" test. Silence has no peak to miss, so a naive check
-  passes it; `--strict` fails it.
-- Every partial still in place but their balance shifted. Peak and centroid checks pass; the
-  cepstral distance to the reference does not.
+**Plots.** Puts a reference recording and one or more renders side by side on the same scales:
+spectrogram, waveform, time-frequency difference map, long-term spectrum (LTAS), and
+per-harmonic level over time.
 
-Exit codes make it a test oracle: 0 pass, 1 fail, 2 usage error. It reads WAV files or raw
-float samples piped straight from a renderer, so no temp files are needed.
+## Use cases
 
-**Plots show what a number can't.** A distance tells you that two sounds differ, not where. The
-plots put a recording and one or more model renders side by side on the same scales: the
-spectrogram, the waveforms, a map of where in time and frequency they differ, the spectral
-envelope, and each harmonic's level over time. One example from modelling a fujara: a longer
-hiss swell fixed the 2-8 kHz band on the meter, and only the spectrogram showed it had also
-filled 8-16 kHz with a 0.2 s block of noise.
+- Modelling a known sound (an instrument, a hardware unit, a recording): plot the model
+  against the reference, see where in time and frequency they differ, and measure the gap
+  with `--reference` and `--assert-cepstral`
+- Smoke-test a synth, effect or physical model after every build
+- Regression tests in CI against golden renders
+- Test bypass and mute paths (`--expect-silence`)
+- Parameter sweeps and tuning, using `--score` as a 0-1 metric
+- A test oracle for AI agents changing DSP code (see [AGENTS.md](AGENTS.md))
 
 ## Install
 
