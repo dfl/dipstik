@@ -115,11 +115,12 @@ julia dipstik.jl plot stft,wave,diff,ltas --out-dir=plots --numbered rec.wav@12.
 ```
 
 - `stft` first: partials, noise, attack, decay. `diff` shows where the change landed,
-  `ltas` answers body / EQ questions, `env --f0=...` answers decay questions.
+  `changes` what the model adds and lacks at full resolution (its legend gives shares and
+  bands), `ltas` answers body / EQ questions, `env --f0=...` answers decay questions.
 - Re-plot the same view after every change. A metric on one band can improve while another
   band gets worse, and only the picture shows it.
-- `--assert-cepstral` distances can rise while the picture gets closer. Report both when they
-  disagree.
+- Cepstral distances (JSON `reference.cepstral_distance`) can rise while the picture gets
+  closer. Report both when they disagree.
 
 Details and examples: [docs/plots.md](docs/plots.md).
 

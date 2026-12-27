@@ -9,16 +9,35 @@
 # with the first); the label is the file name without extension. @t0 = start in seconds.
 
 using CairoMakie
-include(joinpath(@__DIR__, "analysis.jl"))
+include(joinpath(@__DIR__, "layers.jl"))   # also brings load.jl and analysis.jl
 
-const PLOT_KINDS = ["stft", "wave", "diff", "ltas", "env", "residual"]
-const PLOT_NUMBER = Dict("stft" => 1, "wave" => 2, "diff" => 3, "ltas" => 4, "env" => 5, "residual" => 6)
+const PLOT_KINDS = ["stft", "wave", "diff", "ltas", "env", "residual", "changes"]
+const PLOT_NUMBER = Dict("stft" => 1, "wave" => 2, "diff" => 3, "ltas" => 4, "env" => 5, "residual" => 6, "changes" => 7)
 const PLOT_MAX_W = 2200   # px; keeps images readable when opened as a picture
 const ENV_COLOR = :darkorange
 const WAVE_COLOR = "#2b6cb0"
 const FILE_STYLES = [:solid, :dash, :dot, :dashdot, :dashdotdot]
 const FILE_COLORS = Makie.wong_colors()
 const HZ_TICKS = [50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]
+
+# Axes with time on x, recorded while a figure is built so --axes-dir can tell a page where they are.
+const TIME_AXES = Any[]
+time_axis!(ax, label) = (push!(TIME_AXES, (ax, label)); ax)
+
+function write_axes_json(path, png)
+    isempty(TIME_AXES) && return
+    fig = TIME_AXES[1][1].parent
+    W, H = fig.scene.viewport[].widths
+    rows = map(TIME_AXES) do (ax, label)
+        vp = ax.scene.viewport[]; lim = ax.finallimits[]
+        x, y = vp.origin; w, h = vp.widths
+        Dict{String,Any}("file" => label, "x" => x, "y" => H - y - h, "w" => w, "h" => h,
+            "t0" => lim.origin[1], "t1" => lim.origin[1] + lim.widths[1])
+    end
+    open(path, "w") do io
+        write(io, json_string(Dict{String,Any}("image" => png, "width" => W, "height" => H, "axes" => rows)))
+    end
+end
 
 hz_label(v) = v >= 1000 ? "$(v ÷ 1000)k" : "$v"
 log_ticks(lo, hi) = (t = filter(v -> lo <= v <= hi, HZ_TICKS); (log10.(t), hz_label.(t)))
@@ -29,7 +48,8 @@ Usage: julia dipstik.jl plot <kind[,kind..]> (--out=FILE | --out-dir=DIR [--numb
 Kinds: stft (side-by-side STFT), wave (stacked waveforms), diff (each file minus the first, dB,
        aligned and gain-matched), ltas (long-term spectrum + true envelope, difference to the first),
        env (harmonic levels vs time; needs --f0), residual (each file minus the first,
-       sample by sample, for renders that should be nearly identical)
+       sample by sample, for renders that should be nearly identical), changes (each file against
+       the first in five categories: adds, louder, same, quieter, lacks)
   --len=S        seconds from each t0 (default: to the end)
   --win=30       STFT window ms (5-10 clicks/attacks, 20-30 fast notes, 60+ single partials)
   --fmax=5000    top of the linear STFT panel (Hz)
@@ -39,13 +59,15 @@ Kinds: stft (side-by-side STFT), wave (stacked waveforms), diff (each file minus
   --range=20     diff: colour range +-dB
   --no-align     diff: do not align by cross-correlation
   --nh=6         env: number of harmonics
+  --dead=3       changes: differences within +-dB count as "same"
+  --axes-dir=DIR also write DIR/<image>.json: pixel box and time range of every time axis
   --channel=mid  left|right|mid|side for stereo files""")
 end
 
 function parse_plot_args(args)
     o = Dict{Symbol,Any}(:kinds => String[], :files => String[], :out => nothing, :out_dir => nothing,
         :numbered => false, :len => 0.0, :win => 30.0, :fmax => 5000.0, :floor => 65.0, :f0 => Float64[],
-        :zoom => nothing, :channel => "mid", :range => 20.0, :align => true, :nh => 6)
+        :zoom => nothing, :channel => "mid", :range => 20.0, :align => true, :nh => 6, :dead => 3.0, :axes_dir => nothing)
     isempty(args) && (plot_usage(); exit(2))
     o[:kinds] = String.(split(args[1], ","))
     for k in o[:kinds]
@@ -63,6 +85,8 @@ function parse_plot_args(args)
         elseif key == "--floor"; o[:floor] = parse(Float64, val)
         elseif key == "--range"; o[:range] = parse(Float64, val)
         elseif key == "--nh"; o[:nh] = parse(Int, val)
+        elseif key == "--dead"; o[:dead] = parse(Float64, val)
+        elseif key == "--axes-dir"; o[:axes_dir] = val
         elseif key == "--f0"; o[:f0] = parse.(Float64, split(val, ","))
         elseif key == "--zoom"
             l, _, t = rpartition_at(val)
@@ -84,7 +108,7 @@ function parse_plot_args(args)
     if "env" in o[:kinds] && isempty(o[:f0])
         println(stderr, "Error: env needs --f0"); exit(2)
     end
-    for k in ("diff", "residual")
+    for k in ("diff", "residual", "changes")
         if k in o[:kinds] && length(o[:files]) < 2
             println(stderr, "Error: $k needs at least two files"); exit(2)
         end
@@ -92,31 +116,9 @@ function parse_plot_args(args)
     return o
 end
 
-function partition_arg(a)
-    i = findfirst('=', a)
-    i === nothing ? (a, "", "") : (a[1:i-1], "=", a[i+1:end])
-end
-
-function rpartition_at(s)
-    i = findlast('@', s)
-    i === nothing ? (s, "", "") : (s[1:i-1], "@", s[i+1:end])
-end
 
 f0_for(o, j) = isempty(o[:f0]) ? nothing : o[:f0][min(j, end)]
 
-# path[@t0] -> (label, mono signal from t0 for len seconds, sr, t0)
-function load_for_plot(spec, o)
-    path, at, t = rpartition_at(spec)
-    if isempty(at) || !occursin(r"^[0-9]*\.?[0-9]+$", t)
-        path, t = spec, ""
-    end
-    t0 = isempty(t) ? 0.0 : parse(Float64, t)
-    m, sr = load_channels(path, Dict(:f32 => false))
-    x = select_channel(m, o[:channel])
-    a = clamp(floor(Int, t0 * sr) + 1, 1, length(x))
-    b = o[:len] > 0 ? min(length(x), a + floor(Int, o[:len] * sr) - 1) : length(x)
-    return (label=splitext(basename(path))[1], x=x[a:b], sr=Float64(sr), t0=t0)
-end
 
 function plot_stft(sigs, out, o)
     n = length(sigs)
@@ -128,10 +130,10 @@ function plot_stft(sigs, out, o)
         h = something(f0_for(o, j), 1.0)
         m = f .<= o[:fmax]
         title = "$(s.label) @$(round(s.t0, digits=3)) s, $(o[:win]) ms" * (h != 1.0 ? ", harmonics of $h Hz" : "")
-        ax = Axis(fig[1, j], title=title, ylabel=h != 1.0 ? "harmonic" : "Hz")
+        ax = time_axis!(Axis(fig[1, j], title=title, ylabel=h != 1.0 ? "harmonic" : "Hz"), s.label)
         heatmap!(ax, t, f[m] ./ h, d[:, m], colormap=:magma, colorrange=(-o[:floor], 0))
         lf, ld = log_grid(f, d, 30.0, s.sr / 2, 320)
-        ax2 = Axis(fig[2, j], xlabel="s", ylabel="Hz (log)", yticks=log_ticks(30, s.sr / 2))
+        ax2 = time_axis!(Axis(fig[2, j], xlabel="s", ylabel="Hz (log)", yticks=log_ticks(30, s.sr / 2)), s.label)
         heatmap!(ax2, t, lf, ld, colormap=:magma, colorrange=(-o[:floor], 0))
         linkxaxes!(ax, ax2)
     end
@@ -160,8 +162,8 @@ function plot_wave(sigs, out, o)
         te, e = env_db(s.x, s.sr)
         for c in 1:cols
             last = i == n
-            ax = Axis(fig[i, c], ylabel=c == 1 ? s.label : "", ylabelsize=16, xlabel=last ? "s" : "",
-                xticklabelsvisible=last, limits=(nothing, (-1.05peak, 1.05peak)))
+            ax = time_axis!(Axis(fig[i, c], ylabel=c == 1 ? s.label : "", ylabelsize=16, xlabel=last ? "s" : "",
+                xticklabelsvisible=last, limits=(nothing, (-1.05peak, 1.05peak))), s.label)
             ae = Axis(fig[i, c], yaxisposition=:right, ylabel=c == cols ? "RMS dB" : "",
                 ylabelcolor=ENV_COLOR, limits=(nothing, (pdb - 60, pdb + 3)), xticklabelsvisible=false)
             hidespines!(ae); hidexdecorations!(ae)
@@ -185,11 +187,6 @@ function plot_wave(sigs, out, o)
 end
 
 # RMS over frames within 35 dB of the loudest, so silence does not set the gain.
-function gated_rms(x, sr)
-    _, e = env_db(x, sr)
-    keep = e .> maximum(e) - 35
-    sqrt(mean(10 .^ (e[keep] ./ 10)))
-end
 
 # Each file minus the first: aligned (cross-correlation), gain-matched (gated RMS), STFT power
 # averaged on a 1/12-octave grid; cells where both are below the floor are left blank.
@@ -221,7 +218,7 @@ function plot_diff(sigs, out, o)
         d[(gb .< top - o[:floor]) .& (gy .< top - o[:floor])] .= NaN32
         t, dp = pool_frames(tb, d, 800; op=(v; dims) -> mapslices(c -> (q = filter(!isnan, c); isempty(q) ? NaN32 : mean(q)), v, dims=dims))
         title = "$(s.label) - $(base.label): shifted $(round(1000 * lag / s.sr, digits=1)) ms, gain $(round(g, digits=1)) dB"
-        ax = Axis(fig[1, j], title=title, ylabel="Hz (log)", yticks=log_ticks(30, fhi), xlabel="s")
+        ax = time_axis!(Axis(fig[1, j], title=title, ylabel="Hz (log)", yticks=log_ticks(30, fhi), xlabel="s"), base.label)
         hm = heatmap!(ax, t, lfb, dp, colormap=Reverse(:RdBu), colorrange=(-o[:range], o[:range]), nan_color=:gray90)
         minn = max(3, round(Int, 0.05 * size(d, 1)))   # median only where enough frames have data
         prof = [(q = filter(!isnan, d[:, k]); length(q) < minn ? NaN : median(q)) for k in 1:nb]
@@ -295,7 +292,7 @@ end
 function plot_env(sigs, out, o)
     nh = o[:nh]
     fig = Figure(size=(1400, 800), fontsize=14)
-    ax = Axis(fig[1, 1], xlabel="s", ylabel="dB re loudest harmonic", title="harmonic levels, 60 ms window, 10 ms hop, peak within +-40 cents of k f0")
+    ax = time_axis!(Axis(fig[1, 1], xlabel="s", ylabel="dB re loudest harmonic", title="harmonic levels, 60 ms window, 10 ms hop, peak within +-40 cents of k f0"), sigs[1].label)
     tracks = [harmonic_tracks(s.x, s.sr, f0_for(o, j); nh=nh) for (j, s) in enumerate(sigs)]
     top = maximum(maximum(L) for (_, L) in tracks)
     hcol = Makie.categorical_colors(:tab10, max(nh, 2))
@@ -329,7 +326,7 @@ function plot_residual(sigs, out, o)
             @sprintf("residual %.1f dB RMS, %.1f dB peak re %s", r.rms_db, r.peak_db, base.label)
         warn = r.corr < 0.9 ? @sprintf("  (corr %.3f: not sample-close, use diff)", r.corr) : @sprintf("  (corr %.5f)", r.corr)
         title = "$(s.label) - $(base.label): shift $(r.lag) samples; " * verdict * warn
-        ax = Axis(fig[1, j], title=title, titlesize=13, ylabel="residual", xlabel="s")
+        ax = time_axis!(Axis(fig[1, j], title=title, titlesize=13, ylabel="residual", xlabel="s"), base.label)
         if r.identical
             text!(ax, 0.5, 0.5, text="bit-identical after the shift", space=:relative, align=(:center, :center), fontsize=18)
             hidedecorations!(ax)
@@ -337,7 +334,7 @@ function plot_residual(sigs, out, o)
             tb, lo, hi = minmax_band(r.residual, s.sr, 3000)
             band!(ax, tb .+ t[1], lo, hi, color=:firebrick)
             xlims!(ax, t[1], t[end])
-            ax2 = Axis(fig[2, j], xlabel="s", ylabel="Hz (log)", title="residual STFT, dB re $(base.label)'s loudest bin")
+            ax2 = time_axis!(Axis(fig[2, j], xlabel="s", ylabel="Hz (log)", title="residual STFT, dB re $(base.label)'s loudest bin"), base.label)
             _, _, dref = stft_db(base.x, base.sr, o[:win]; normalize=false)
             tr, fr, dr = stft_db(r.residual, s.sr, o[:win]; normalize=false)
             dr .-= maximum(dref)
@@ -352,6 +349,33 @@ function plot_residual(sigs, out, o)
     save(out, fig, px_per_unit=1)
 end
 
+# Each file against the first, cell by cell on a shared grid (aligned, gain-matched), in the
+# categories of nih-faust-jit's comparison view. Shares are of the sounding cells.
+function plot_changes(sigs, out, o)
+    lo = Dict{Symbol,Any}(:win => o[:win], :floor => o[:floor], :fmin => 40.0, :fmax => 16000.0, :rows => 360, :cols => 1200)
+    (; ali, L, sr) = compute_layers(sigs, lo)
+    n = length(ali) - 1
+    colw = min(1000, PLOT_MAX_W ÷ n)
+    fig = Figure(size=(colw * n, 640), fontsize=14)
+    tend = size(L.G[1], 1) * L.hop_s
+    for j in 2:length(ali)
+        a = ali[j]
+        img, shares = changes(L.G[1], L.G[j], L.lf, o[:floor], o[:dead]; ov=(a.a, a.b, L.hop_s, sr, o[:win] / 2000))
+        title = @sprintf("%s vs %s: shifted %.1f ms, gain %+.1f dB", a.label, ali[1].label, 1000 * a.lag / sr, a.gain_db)
+        ax = time_axis!(Axis(fig[1, j-1], title=title, xlabel="s", ylabel="Hz (log)", yticks=log_ticks(40, L.fmax),
+            backgroundcolor=:black), ali[1].label)
+        image!(ax, (0, tend), (L.lf[1], L.lf[end]), permutedims(img)[:, end:-1:1], interpolate=false)
+        xlims!(ax, 0, tend); ylims!(ax, L.lf[1], L.lf[end])
+        khz(v) = v >= 1000 ? @sprintf("%.1fk", v / 1000) : string(round(Int, v))
+        band(c) = (b = shares[c]["band_hz"]; b === nothing ? "" : ", $(khz(b[1]))-$(khz(b[2])) Hz")
+        elems = [PolyElement(color=RGBf(CHANGE_RGB[c]...)) for c in CHANGE_CATS]
+        labels = ["$(a.label) $(CHANGE_TEXT[c]): $(round(Int, 100 * shares[c]["share"]))%" * band(c) for c in CHANGE_CATS]
+        Legend(fig[2, j-1], elems, labels, orientation=:horizontal, nbanks=2, framevisible=false, labelsize=13)
+    end
+    Label(fig[0, :], "changes against $(ali[1].label), $(o[:win]) ms STFT; same = within +-$(o[:dead]) dB; adds / lacks = the other file is within 10 dB of the floor (-$(o[:floor]) dB)", fontsize=15)
+    save(out, fig, px_per_unit=1)
+end
+
 function plot_main(args)
     o = parse_plot_args(args)
     sigs = try
@@ -361,6 +385,8 @@ function plot_main(args)
         return 2
     end
     o[:out_dir] !== nothing && mkpath(o[:out_dir])
+    o[:out] !== nothing && mkpath(dirname(abspath(o[:out])))
+    o[:axes_dir] !== nothing && mkpath(o[:axes_dir])
     for k in o[:kinds]
         name = o[:numbered] ? @sprintf("%02d-%s.png", PLOT_NUMBER[k], k) : "$k.png"
         out = o[:out] !== nothing ? o[:out] : joinpath(o[:out_dir], name)
@@ -371,9 +397,13 @@ function plot_main(args)
             k == "ltas" && plot_ltas(sigs, out, o)
             k == "env" && plot_env(sigs, out, o)
             k == "residual" && plot_residual(sigs, out, o)
+            k == "changes" && plot_changes(sigs, out, o)
+            o[:axes_dir] !== nothing && write_axes_json(joinpath(o[:axes_dir], basename(out) * ".json"), basename(out))
         catch e
             println(stderr, "Error ($k): " * (e isa ErrorException ? e.msg : sprint(showerror, e)))
             return 1
+        finally
+            empty!(TIME_AXES)
         end
         println(out)
     end

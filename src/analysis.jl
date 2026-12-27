@@ -52,6 +52,13 @@ function log_grid(f, d, fmin, fmax, nbins; op=maximum)
     return log10.(sqrt.(edges[1:end-1] .* edges[2:end])), out
 end
 
+# RMS over frames within 35 dB of the loudest 10 ms frame (level of the sounding part).
+function gated_rms(x, sr)
+    _, e = env_db(x, sr)
+    keep = e .> maximum(e) - 35
+    sqrt(mean(10 .^ (e[keep] ./ 10)))
+end
+
 # 10 ms RMS envelope in dB (5 ms hop): frame centre times, dB.
 function env_db(x, sr; win_ms=10.0, hop_ms=5.0)
     n = max(1, round(Int, win_ms * sr / 1000)); h = max(1, round(Int, hop_ms * sr / 1000))

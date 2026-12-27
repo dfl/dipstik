@@ -1480,6 +1480,10 @@ Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail), 2=bad flag or input"""
     end
 end
 
+if !isempty(ARGS) && ARGS[1] == "layers"
+    include(joinpath(@__DIR__, "src", "layers.jl"))
+    exit(Base.invokelatest(layers_main, ARGS[2:end]))
+end
 if !isempty(ARGS) && ARGS[1] == "plot"
     include(joinpath(@__DIR__, "src", "plot.jl"))
     exit(Base.invokelatest(plot_main, ARGS[2:end]))

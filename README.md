@@ -25,8 +25,8 @@ silence on each channel, and about a note that never dies away. Warnings exit 0 
 `--warn-is-fail`.
 
 It also plots a reference next to one or more renders, on the same scales: spectrogram,
-waveform, a map of where and when they differ, the average spectrum over the whole note
-(LTAS), and the level of each harmonic over time. This is the main tool for modelling a known
+waveform, a map of where and when they differ, what each render adds and lacks cell by cell,
+the average spectrum over the whole note (LTAS), and the level of each harmonic over time. This is the main tool for modelling a known
 sound, such as an instrument, a hardware unit or a recording.
 
 ## Install
@@ -72,8 +72,9 @@ julia dipstik.jl out.wav --json | jq .status
 | | |
 |---|---|
 | [docs/checks.md](docs/checks.md) | every check and assertion, reference comparison, stereo, auto-detected problems |
-| [docs/plots.md](docs/plots.md) | the five plots, with examples and what to look for in each |
-| [docs/json.md](docs/json.md) | JSON output, field by field (schema 1.1) |
+| [docs/plots.md](docs/plots.md) | the plots, with examples and what to look for in each |
+| [docs/layers.md](docs/layers.md) | `layers`: registered spectrograms and residue audio for an interactive A/B page |
+| [docs/json.md](docs/json.md) | JSON output, field by field (schema 1.2) |
 | [docs/recipes.md](docs/recipes.md) | CI, regression tests, parameter sweeps, Faust, adding dipstik to a project |
 | [AGENTS.md](AGENTS.md) | for AI agents: when to run it and how to act on the result |
 
@@ -82,6 +83,7 @@ julia dipstik.jl out.wav --json | jq .status
 ```bash
 ./test/smoke.sh                                          # checks and plots on synthetic fixtures
 julia --project=. test/analysis_test.jl                  # analysis functions against known answers
+julia --project=. test/layers_test.jl                    # changes categories, JSON writer
 ```
 
 ## License

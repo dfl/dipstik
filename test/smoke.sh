@@ -92,6 +92,14 @@ check "plot env without f0 errors"       2 $DIP plot env --out=$PD/z.png test/si
 check "plot diff with one file errors"   2 $DIP plot diff --out=$PD/z.png test/sine_440w.wav
 check "plot residual"                    0 sh -c "$DIP plot residual --out=$PD/r.png test/sine_440w.wav test/sine_440w.wav test/stereo_440_880.wav && test -s $PD/r.png"
 check "plot residual with one file errors" 2 $DIP plot residual --out=$PD/z.png test/sine_440w.wav
+check "plot changes"                     0 sh -c "$DIP plot changes --out=$PD/c.png test/sine_440w.wav test/sine_880w.wav && test -s $PD/c.png"
+check "plot --out creates the folder"    0 sh -c "$DIP plot wave --out=$PD/new/dir/w.png test/sine_440w.wav && test -s $PD/new/dir/w.png"
+check "plot --axes-dir writes time axes" 0 sh -c "$DIP plot stft --out-dir=$PD/ax --axes-dir=$PD/ax/axes test/sine_440w.wav test/sine_880w.wav && grep -q '\"t1\"' $PD/ax/axes/stft.png.json"
+
+# layers: registered images, changes, residue audio, JSON for a page
+check "layers writes json, images, residue" 0 sh -c "$DIP layers --out-dir=$PD/L test/sine_440w.wav test/sine_880w.wav && test -s $PD/L/sine_440w.png && test -s $PD/L/changes-sine_880w.png && test -s $PD/L/sine_880w-lacks.wav && grep -q '\"change_shares\"' $PD/L/layers.json"
+check "layers on a copy gives a sample residual" 0 sh -c "$DIP layers --out-dir=$PD/L2 test/sine_440w.wav test/sine_440w.wav && grep -q '\"kind\": \"sample\"' $PD/L2/layers.json"
+check "layers needs --out-dir"           2 $DIP layers test/sine_440w.wav
 check "analysis unit tests"              0 julia --startup-file=no --project=$PWD $PWD/test/analysis_test.jl
 rm -rf "$PD"
 

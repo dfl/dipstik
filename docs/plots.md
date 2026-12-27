@@ -10,7 +10,7 @@ starts, in seconds, so the same event can be lined up in each. The label is the 
 without extension. Several kinds in one call share the startup cost (CairoMakie loads in
 about 4 s); the checks never load it.
 
-`--numbered` names the files `01-stft.png` ... `06-residual.png`, in the order you would usually
+`--numbered` names the files `01-stft.png` ... `07-changes.png`, in the order you would usually
 look at them. Stereo files are drawn from `--channel` (default `mid`).
 
 | Option | Used by | Meaning |
@@ -24,6 +24,8 @@ look at them. Stereo files are drawn from `--channel` (default `mid`).
 | `--range=20` | diff | colour range, +-dB |
 | `--no-align` | diff | skip the cross-correlation alignment |
 | `--nh=6` | env | number of harmonics |
+| `--dead=3` | changes | differences within +-dB count as "same" |
+| `--axes-dir=DIR` | all | also write `DIR/<image>.json`: pixel box and time range of each time axis, so a page can draw a playhead over the PNG |
 
 The examples below come from two synthetic notes made by `docs/make_examples.jl`: a "ref" at
 220 Hz with a formant near 1.2 kHz and a little noise, and a "model" that starts 15 ms late,
@@ -120,4 +122,36 @@ for them use `diff`; the title says so when the correlation is below 0.9.
 Here: the reference stored as 16-bit. The residual is quantisation noise at about half a
 16-bit step, flat across the spectrum, and correlation 1.00000. "bit-identical after the
 shift" is printed when nothing changed at all.
+
+## changes: what each file adds and lacks, cell by cell
+
+![changes](img/changes.png)
+
+Each file against the first on one time/frequency grid, after the same alignment and gain match
+as `diff`, but at full resolution (no 1/12-octave averaging), so partial positions, vibrato,
+onsets and the noise between partials keep their shape. Every cell gets one of five colours,
+with brightness following the level:
+
+| colour | category | meaning |
+|---|---|---|
+| magenta | adds | energy where the first file has almost none (within 10 dB of the floor) |
+| orange | louder | louder than the first file by more than `--dead` dB |
+| grey | same | within +-`--dead` dB (default 3) |
+| darker blue | quieter | quieter by more than `--dead` dB |
+| light blue | lacks | the first file has energy here that this file almost lacks |
+
+The names and colours follow the spectrogram comparison in nih-faust-jit, except that "lacks"
+is bright: when matching a recording, a missing partial matters as much as an extra one. The
+legend gives each category's share of the sounding cells and the frequency band holding the
+middle half of it.
+
+Here: the model's third harmonic (660 Hz) is louder from 0.1 s on (orange) and keeps ringing
+after the reference's has died away, so it turns magenta ("adds") from about 1.45 s. Its brighter
+formant adds upper harmonics (magenta, 1-6 kHz) in the first 0.3 s. The fundamental and the
+low harmonics are grey: unchanged within 3 dB. The reference's noise is below the -65 dB floor,
+so it does not show as "lacks". Cells outside the overlap (the 15 ms shift pads the end) are
+left out.
+
+The same grid drives `dipstik.jl layers` ([layers.md](layers.md)), which writes the images and
+residue audio for an interactive A/B page.
 

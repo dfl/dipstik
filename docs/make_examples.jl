@@ -33,4 +33,5 @@ wavwrite(note(formant=1200, noise=0.004), ref, Fs=SR, nbits=32, compression=WAV.
 dip = joinpath(@__DIR__, "..", "dipstik.jl")
 run(`julia --startup-file=no $dip plot stft,wave,diff,ltas,env --out-dir=$dir ref.wav model.wav --f0=220 --win=40 --fmax=4000 --zoom=0.05@0.0` |> x -> setenv(x; dir=src))
 run(setenv(`julia --startup-file=no $dip plot residual --out-dir=$dir ref.wav ref16.wav`; dir=src))
+run(setenv(`julia --startup-file=no $dip plot changes --out-dir=$dir ref.wav model.wav --win=40`; dir=src))
 
