@@ -9,31 +9,23 @@ julia dipstik.jl plot stft,diff --out-dir=plots ref.wav model.wav   # how does i
 
 ## What it does
 
-**Measure.** Pitch, partials and their decay, peak, RMS, DC, spectral centroid, end of the
-envelope, and spectral distance to a reference. Input is a WAV file or raw float samples piped
-from a renderer; output is a one-line summary or full JSON.
+It measures a sound: pitch, the partials (the individual frequencies in a note) and how fast
+each one fades, peak and RMS level, DC offset, brightness (spectral centroid), where the sound
+ends, and how far its overall tone is from a reference recording. It reads a WAV file or raw
+float samples piped from your renderer, and prints one line or full JSON.
 
-**Assert.** Turn any measurement into pass/fail: `--freqs=540,800 --strict`, `--assert-peak`,
-`--assert-partial-decay`, `--assert-cepstral` with `--reference`. Exit 0 is pass, 1 is fail,
-2 is a usage error.
+Any measurement can become a pass/fail test, for example `--freqs=540,800 --strict`,
+`--assert-peak=-12:-3`, or `--reference=golden.wav --assert-cepstral=0.05`. Exit code 0 is
+pass, 1 is fail, 2 means it could not run (a bad flag or a missing file).
 
-**Warn.** Out of the box it flags DC offset, clipping, silence and an envelope that never
-closes, per channel, as warnings. Add `--warn-is-fail` to make them fail.
+With no flags it still warns about DC offset (the waveform sits off-centre), clipping and
+silence on each channel, and about a note that never dies away. Warnings exit 0 unless you add
+`--warn-is-fail`.
 
-**Plots.** Puts a reference recording and one or more renders side by side on the same scales:
-spectrogram, waveform, time-frequency difference map, long-term spectrum (LTAS), and
-per-harmonic level over time.
-
-## Use cases
-
-- Modelling a known sound (an instrument, a hardware unit, a recording): plot the model
-  against the reference, see where in time and frequency they differ, and measure the gap
-  with `--reference` and `--assert-cepstral`
-- Smoke-test a synth, effect or physical model after every build
-- Regression tests in CI against golden renders
-- Test bypass and mute paths (`--expect-silence`)
-- Parameter sweeps and tuning, using `--score` as a 0-1 metric
-- A test oracle for AI agents changing DSP code (see [AGENTS.md](AGENTS.md))
+It also plots a reference next to one or more renders, on the same scales: spectrogram,
+waveform, a map of where and when they differ, the average spectrum over the whole note
+(LTAS), and the level of each harmonic over time. This is the main tool for modelling a known
+sound, such as an instrument, a hardware unit or a recording.
 
 ## Install
 
@@ -44,26 +36,32 @@ julia --project=. -e 'import Pkg; Pkg.instantiate()'
 ```
 
 This installs WAV and FFTW for the checks and CairoMakie for the plots (about 100 s the first
-time, mostly precompiling CairoMakie). The checks never load CairoMakie, so they stay fast
-(about 1 s). `ffmpeg` is optional, for `--ffmpeg` cross-checks.
+time, mostly precompiling CairoMakie). The checks never load CairoMakie, so they run in a few
+seconds. `ffmpeg` is optional, for `--ffmpeg` cross-checks.
 
-## Five things to do with it
+## Examples
 
 ```bash
-# 1. Check a render: one line, exit code 0 / 1
+# 1. Model a known sound: plot the recording (first) against your renders
+julia dipstik.jl plot stft,wave,diff,ltas --out-dir=plots --numbered rec.wav@12.3 a.wav b.wav --len=1.5 --f0=293.7
+
+# 2. Check a render after every build: one line, OK or WARN
 julia dipstik.jl out.wav
 #   OK: 542Hz 803Hz decay=44ms end=429ms peak=-5.9dB
 
-# 2. Assert what you expect, straight from a renderer
+# 3. Test what you expect, straight from a renderer, no temp files
 ./render | julia dipstik.jl - --f32 --sr=48000 --freqs=540,800 --strict --assert-no-clip
 
-# 3. Compare with a golden render, including spectral shape
+# 4. Regression test in CI: fail if the tone drifts from a golden render
 julia dipstik.jl out.wav --reference=golden.wav --assert-cepstral=0.05
 
-# 4. Plot a recording against model renders (reference first)
-julia dipstik.jl plot stft,wave,diff,ltas --out-dir=plots --numbered rec.wav@12.3 a.wav b.wav --len=1.5 --f0=293.7
+# 5. Test a bypass or mute path: fail unless the output is silent
+./render --bypass | julia dipstik.jl - --f32 --expect-silence
 
-# 5. Machine-readable output for scripts and agents
+# 6. Sweep a parameter: --score gives a 0-1 quality number to compare
+./render --param=0.3 | julia dipstik.jl - --f32 --score --json | jq .score
+
+# 7. JSON for scripts, and a pass/fail check an AI agent can run after changing DSP code
 julia dipstik.jl out.wav --json | jq .status
 ```
 

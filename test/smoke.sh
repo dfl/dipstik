@@ -33,10 +33,13 @@ check "silence expect-silence"         0 $DIP test/silence.f32 --f32 --expect-si
 check "clipped fails no-clip"          1 $DIP test/clipped.f32 --f32 --assert-no-clip
 # Unknown flag is a usage error (exit 2), not a silent pass
 check "unknown flag errors"            2 $DIP test/sine_440.f32 --f32 --assert-no-clipp
-# Missing file -> clean error exit 1
-check "missing file errors"            1 $DIP test/nope.f32 --f32
+# Input errors exit 2, so CI can tell "no render" from "bad render"
+check "missing file errors"            2 $DIP test/nope.f32 --f32
+check "no input file errors"           2 $DIP --f32
+check "missing reference errors"       2 $DIP test/sine_440w.wav --reference=test/nope.wav
+check "compare needs two files"        2 $DIP --compare test/sine_440w.wav
 # Empty stdin -> clean error, not a stack trace
-check "empty stdin errors"             1 sh -c "printf '' | $DIP - --f32"
+check "empty stdin errors"             2 sh -c "printf '' | $DIP - --f32"
 # Per-partial decay: 540 fast, 800 slow. 540 should decay quickly, 800 slowly.
 check "partial 540 fast decay"         0 $DIP test/partials.f32 --f32 --assert-partial-decay=540:5:120
 check "partial 800 slow decay"         0 $DIP test/partials.f32 --f32 --assert-partial-decay=800:150:1000
@@ -79,7 +82,7 @@ check "plot single --out"                0 sh -c "$DIP plot stft --out=$PD/x.png
 check "plot run from another dir"        0 sh -c "cd / && $DIP plot wave --out=$PD/y.png $PWD/test/sine_440w.wav >/dev/null"
 check "plot unknown kind is usage error" 2 $DIP plot spectro --out=$PD/z.png test/sine_440w.wav
 check "plot --out with two kinds errors" 2 $DIP plot stft,wave --out=$PD/z.png test/sine_440w.wav
-check "plot missing file errors"         1 $DIP plot stft --out=$PD/z.png test/nope.wav
+check "plot missing file errors"         2 $DIP plot stft --out=$PD/z.png test/nope.wav
 check "plot diff,ltas,env"               0 sh -c "$DIP plot diff,ltas,env --out-dir=$PD --numbered test/sine_440w.wav test/stereo_440_880.wav --f0=440 && test -s $PD/03-diff.png && test -s $PD/04-ltas.png && test -s $PD/05-env.png"
 check "plot env without f0 errors"       2 $DIP plot env --out=$PD/z.png test/sine_440w.wav
 check "plot diff with one file errors"   2 $DIP plot diff --out=$PD/z.png test/sine_440w.wav

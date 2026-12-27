@@ -8,9 +8,10 @@ WARN: 803Hz 542Hz decay=44ms end=429ms peak=-5.9dB [dc_offset]
 FAIL: missing 540Hz, end 892ms not in 400:500
 ```
 
-Exit codes: 0 = PASS (or WARN), 1 = FAIL (or WARN with `--warn-is-fail`), 2 = usage error.
-An unknown flag is always exit 2, never a silent pass: an assertion tool must not "pass"
-because a typo did nothing.
+Exit codes: 0 = PASS (or WARN), 1 = FAIL (or WARN with `--warn-is-fail`), 2 = the check could
+not run: an unknown flag, or an input or reference file that is missing, empty or too long.
+An unknown flag is never a silent pass: an assertion tool must not "pass" because a typo did
+nothing. And a render that never got written exits 2, not 1, so CI can tell it from a bad one.
 
 ## Input and output
 

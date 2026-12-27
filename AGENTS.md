@@ -26,6 +26,7 @@ julia dipstik.jl output.wav --freqs=EXPECTED_FREQS --strict
 |------|---------|--------|
 | 0 | PASS | Continue |
 | 1 | FAIL | Fix the issue before proceeding |
+| 2 | Could not run (bad flag, missing or empty input) | Fix the command or the renderer |
 
 ### Status Values (in JSON)
 

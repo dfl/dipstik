@@ -1294,7 +1294,7 @@ Usage:
 
 Options:
   --verbose          Full output (default: one-line summary)
-  --json             JSON output (schema v1.0)
+  --json             JSON output (schema v1.1)
   --score            Include quality score (0.0-1.0)
   --ffmpeg           Include ffmpeg cross-validation
   --f32              Raw 32-bit float input (mono)
@@ -1335,7 +1335,7 @@ Compare:
 Plots:
   julia dipstik.jl plot stft,wave --out-dir=DIR [--numbered] file[@t0] ...   (see src/plot.jl)
 
-Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail), 2=usage error""")
+Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail), 2=bad flag or input""")
         return 0
     end
 
@@ -1343,29 +1343,29 @@ Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail), 2=usage error""")
 
     if opts[:compare]
         if opts[:file] === nothing || opts[:file2] === nothing
-            println("Error: --compare needs two files")
-            return 1
+            println(stderr, "Error: --compare needs two files")
+            return 2
         end
         comparison = try
             compare_files(opts[:file], opts[:file2], opts)
         catch e
             println(stderr, "Error: " * (e isa ErrorException ? e.msg : sprint(showerror, e)))
-            return 1
+            return 2
         end
         print_comparison(comparison, opts)
         return isempty(comparison["differences"]) ? 0 : 1
     end
 
     if opts[:file] === nothing
-        println("Error: No input file")
-        return 1
+        println(stderr, "Error: No input file")
+        return 2
     end
 
     chans, sr = try
         load_audio(opts)
     catch e
         println(stderr, "Error: " * (e isa ErrorException ? e.msg : sprint(showerror, e)))
-        return 1
+        return 2
     end
 
     samples = select_channel(chans, opts[:channel])
@@ -1374,8 +1374,8 @@ Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail), 2=usage error""")
     # Guard against huge streams
     duration_s = length(samples) / sr
     if duration_s > opts[:max_duration]
-        println(@sprintf("Error: Input too long (%.1fs > %.1fs max). Use --max-duration=N to increase.", duration_s, opts[:max_duration]))
-        return 1
+        println(stderr, @sprintf("Error: Input too long (%.1fs > %.1fs max). Use --max-duration=N to increase.", duration_s, opts[:max_duration]))
+        return 2
     end
 
     time_results = analyze_time_domain(samples, sr, decay_db=opts[:decay_db], end_db=opts[:end_db])
@@ -1431,7 +1431,7 @@ Exit codes: 0=PASS, 1=FAIL (or WARN with --warn-is-fail), 2=usage error""")
         check_reference(opts, time_results, freq_results, output_cep, sr)
     catch e
         println(stderr, "Error: " * (e isa ErrorException ? e.msg : sprint(showerror, e)))
-        return 1
+        return 2
     end
     append!(failures, ref_failures)
 

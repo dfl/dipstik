@@ -317,7 +317,7 @@ function plot_main(args)
         [load_for_plot(f, o) for f in o[:files]]
     catch e
         println(stderr, "Error: " * (e isa ErrorException ? e.msg : sprint(showerror, e)))
-        return 1
+        return 2
     end
     o[:out_dir] !== nothing && mkpath(o[:out_dir])
     for k in o[:kinds]
