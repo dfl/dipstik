@@ -9,16 +9,16 @@ julia dipstik.jl plot stft,diff --out-dir=plots ref.wav model.wav   # how does i
 
 ## What it does
 
-**Checks.** Each run looks for DC offset, clipping, silence and an envelope that never closes,
-per channel. You can also assert what you expect:
+**Measure.** Pitch, partials and their decay, peak, RMS, DC, spectral centroid, end of the
+envelope, and spectral distance to a reference. Input is a WAV file or raw float samples piped
+from a renderer; output is a one-line summary or full JSON.
 
-- these frequencies are present (`--freqs=540,800 --strict`)
-- a partial decays within a time limit (`--assert-partial-decay`)
-- the peak stays under a level (`--assert-peak`)
-- the spectrum matches a golden render (`--reference=golden.wav --assert-cepstral=0.05`)
+**Assert.** Turn any measurement into pass/fail: `--freqs=540,800 --strict`, `--assert-peak`,
+`--assert-partial-decay`, `--assert-cepstral` with `--reference`. Exit 0 is pass, 1 is fail,
+2 is a usage error.
 
-Exit code 0 is pass, 1 is fail, 2 is a usage error. Output is a one-line summary or full JSON.
-Input is a WAV file or raw float samples piped from a renderer.
+**Warn.** Out of the box it flags DC offset, clipping, silence and an envelope that never
+closes, per channel, as warnings. Add `--warn-is-fail` to make them fail.
 
 **Plots.** Puts a reference recording and one or more renders side by side on the same scales:
 spectrogram, waveform, time-frequency difference map, long-term spectrum (LTAS), and
