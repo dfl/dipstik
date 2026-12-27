@@ -196,15 +196,21 @@ function plot_diff(sigs, out, o)
     fig = Figure(size=(colw * n + 90, 900), fontsize=14)
     fhi = base.sr / 2 * 0.95
     nb = round(Int, 12 * log2(fhi / 30))
-    tb, fb, db = stft_db(base.x, base.sr, o[:win]; normalize=false)
-    lfb, gb = log_grid(fb, db, 30.0, fhi, nb; op=power_mean_db)
     hm = nothing
     for (j, s) in enumerate(others)
         s.sr == base.sr || error("diff needs equal sample rates: $(base.label) $(base.sr), $(s.label) $(s.sr)")
         lag = o[:align] ? align_lag(base.x, s.x, s.sr) : 0
         y = shift_signal(s.x, lag, length(base.x))
-        g = 20 * log10(gated_rms(base.x, base.sr) / (gated_rms(y, s.sr) + 1e-12))
+        # compare only where both files have audio (the shift pads with zeros)
+        a = lag < 0 ? 1 - lag : 1
+        b = min(length(base.x), length(s.x) - lag)
+        b > a + 64 || error("$(s.label) and $(base.label) do not overlap after a $(lag)-sample shift")
+        xb = base.x[a:b]; y = y[a:b]
+        g = 20 * log10(gated_rms(xb, base.sr) / (gated_rms(y, s.sr) + 1e-12))
         y = y .* 10^(g / 20)
+        tb, fb, db = stft_db(xb, base.sr, o[:win]; normalize=false)
+        tb = tb .+ (a - 1) / base.sr
+        lfb, gb = log_grid(fb, db, 30.0, fhi, nb; op=power_mean_db)
         _, fy, dy = stft_db(y, s.sr, o[:win]; normalize=false)
         _, gy = log_grid(fy, dy, 30.0, fhi, nb; op=power_mean_db)
         top = max(maximum(gb), maximum(gy))
@@ -248,7 +254,7 @@ function plot_ltas(sigs, out, o)
     ax2 = Axis(fig[2, 1], xscale=log10, xlabel="Hz", ylabel="dB vs $(sigs[1].label)", xticks=ax.xticks[])
     linkxaxes!(ax, ax2)
     envs = []
-    labels = String[]
+    top = -Inf
     for (j, s) in enumerate(sigs)
         f, L = ltas_db(s.x, s.sr)
         f0, est = f0_or_estimate(s, o, j)
@@ -261,17 +267,23 @@ function plot_ltas(sigs, out, o)
         lines!(ax, f[k], L[k] .+ off, color=(c, 0.35), linewidth=0.6)
         lines!(ax, f[ke], E[ke] .+ off, color=c, linewidth=2.2, label="$(s.label) (f0 $(round(f0, digits=1)) Hz$(est ? ", estimated" : ""))")
         push!(envs, (f, ifelse.(ke, E .+ off, NaN)))
+        top = max(top, maximum(L[k] .+ off), maximum(E[ke] .+ off))
     end
     f1, E1 = envs[1]
     hlines!(ax2, [0], color=:black, linewidth=0.8)
+    lim = 5.0
     for j in 2:length(envs)
         f, E = envs[j]
         length(f) == length(f1) || continue
         k = f .>= 30
-        lines!(ax2, f[k], E[k] .- E1[k], color=FILE_COLORS[mod1(j, length(FILE_COLORS))], linewidth=2)
+        dd = E[k] .- E1[k]
+        lines!(ax2, f[k], dd, color=FILE_COLORS[mod1(j, length(FILE_COLORS))], linewidth=2)
+        q = filter(isfinite, dd); isempty(q) || (lim = max(lim, min(30.0, maximum(abs, q) * 1.1)))
     end
     axislegend(ax, position=:lb)
     xlims!(ax, 30, fhi)
+    ylims!(ax, top - 120, top + 5)   # digital silence would stretch the axis to -150 dB
+    ylims!(ax2, -lim, lim)
     rowsize!(fig.layout, 2, Relative(0.32))
     save(out, fig, px_per_unit=1)
 end

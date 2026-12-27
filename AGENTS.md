@@ -81,16 +81,11 @@ Parse `score` (0.0-1.0) to hill-climb toward better audio behavior.
 
 This asserts the output is near-zero (RMS < 0.001, peak < 0.01).
 
-## JSON Schema (v1.0)
+## JSON
 
-All fields are always present. Values may be `null`.
-
-```
-status: "PASS" | "WARN" | "FAIL"
-score: number | null
-problems[].type: "dc_offset" | "clipping" | "silence" | "long_decay"
-frequency_verification[].status: "FOUND" | "NOT_FOUND"
-```
+Every field is always present (values may be `null`). Field by field: [docs/json.md](docs/json.md).
+Check `status`, then `assertion_failures`, then `problems`; for stereo, `channels` names the
+channel at fault.
 
 ## Key Flags
 
@@ -107,3 +102,23 @@ frequency_verification[].status: "FOUND" | "NOT_FOUND"
 Stereo WAVs: DC, clipping and silence are checked per channel (`channels` in the JSON);
 the analysis runs on `--channel=mid` by default (`left|right|mid|side`), reference included.
 Use `--channel=left`/`right` when one side carries the instrument and the other the room.
+
+## Comparing with a reference: look, then measure
+
+When the job is to make a model sound like a recording (or one variant like another), a
+passing check is not enough and a distance is not a diagnosis. Plot first, open the PNG, and
+write down what differs with times, frequencies and dB before changing anything:
+
+```bash
+julia dipstik.jl plot stft,wave,diff,ltas --out-dir=plots --numbered rec.wav@12.3 model.wav --len=1.5 --f0=293.7
+```
+
+- `stft` first: partials, noise, attack, decay. `diff` shows where the change landed,
+  `ltas` answers body / EQ questions, `env --f0=...` answers decay questions.
+- Re-plot the same view after every change. A metric on one band can improve while another
+  band gets worse, and only the picture shows it.
+- `--assert-cepstral` distances can rise while the picture gets closer. Report both when they
+  disagree.
+
+Details and examples: [docs/plots.md](docs/plots.md).
+
