@@ -97,7 +97,7 @@ check "plot --out creates the folder"    0 sh -c "$DIP plot wave --out=$PD/new/d
 check "plot --axes-dir writes time axes" 0 sh -c "$DIP plot stft --out-dir=$PD/ax --axes-dir=$PD/ax/axes test/sine_440w.wav test/sine_880w.wav && grep -q '\"t1\"' $PD/ax/axes/stft.png.json"
 
 # layers: registered images, changes, residue audio, JSON for a page
-check "layers writes json, images, residue" 0 sh -c "$DIP layers --out-dir=$PD/L test/sine_440w.wav test/sine_880w.wav && test -s $PD/L/sine_440w.png && test -s $PD/L/changes-sine_880w.png && test -s $PD/L/sine_880w-lacks.wav && test -s $PD/L/changes-sine_880w-lacks.png && test -s $PD/L/changes-sine_880w-adds.png && grep -q '\"change_shares\"' $PD/L/layers.json"
+check "layers writes json, images, residue" 0 sh -c "$DIP layers --out-dir=$PD/L test/sine_440w.wav test/sine_880w.wav && test -s $PD/L/sine_440w.png && test -s $PD/L/changes-sine_880w.png && test -s $PD/L/sine_880w-lacks.wav && test -s $PD/L/changes-sine_880w-lacks.png && test -s $PD/L/changes-sine_880w-adds.png && test -s $PD/L/sine_880w-both.wav && test -s $PD/L/changes-sine_880w-both.png && grep -q '\"change_shares\"' $PD/L/layers.json"
 check "layers on a copy gives a sample residual" 0 sh -c "$DIP layers --out-dir=$PD/L2 test/sine_440w.wav test/sine_440w.wav && grep -q '\"kind\": \"sample\"' $PD/L2/layers.json"
 check "layers needs --out-dir"           2 $DIP layers test/sine_440w.wav
 check "analysis unit tests"              0 julia --startup-file=no --project=$PWD $PWD/test/analysis_test.jl

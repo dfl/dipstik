@@ -115,7 +115,7 @@ function change_category(b, y, floor_db, dead)
 end
 
 # Residue audio -> the categories it contains, for the highlighted ("focus") images.
-const FOCUS = Dict("lacks" => [4, 5], "adds" => [1, 2], "residual" => [1, 2, 4, 5])
+const FOCUS = Dict("lacks" => [4, 5], "adds" => [1, 2], "both" => [1, 2, 4, 5], "residual" => [1, 2, 4, 5])
 
 # `focus`: category numbers to keep bright; every other sounding cell is drawn faint.
 function change_cell(b, y, floor_db, dead; focus=nothing)
@@ -200,10 +200,11 @@ function residue(base, s, a, sr, dir)
     unit(z) = z / (abs(z) + 1e-12)
     lacks = cistft(max.(abs.(B) .- abs.(Y), 0) .* unit.(B), nn, hop, n)
     adds = cistft(max.(abs.(Y) .- abs.(B), 0) .* unit.(Y), nn, hop, n)
-    pk = max(maximum(abs, lacks), maximum(abs, adds))
+    both = lacks .+ adds
+    pk = max(maximum(abs, lacks), maximum(abs, adds), maximum(abs, both))   # one gain for all three
     g = pk > 0 ? -3 - 20 * log10(pk) : 0.0
     files = []
-    for (name, x) in (("lacks", lacks), ("adds", adds))
+    for (name, x) in (("lacks", lacks), ("adds", adds), ("both", both))
         f = "$(a.label)-$name.wav"
         write_audio(joinpath(dir, f), x .* 10^(g / 20), sr)
         push!(files, Dict("name" => name, "file" => f))

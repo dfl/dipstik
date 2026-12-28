@@ -14,8 +14,8 @@ every `soundcheck plot` with two or more files and builds its Compare panel from
 | `<label>.png` | each file, magma, 0 dB = the first file's loudest cell; columns = time, rows = log frequency, high at the top, no axes |
 | `changes-<label>.png` | each later file against the first, in the five categories of the `changes` plot ([plots.md](plots.md)) |
 | `<label>-residual.wav` | if the file correlates > 0.9 with the first (two renders of one score): the sample-by-sample difference, raised to -1 dBFS peak |
-| `<label>-lacks.wav`, `<label>-adds.wav` | otherwise: spectral residue (46 ms STFT). "lacks" keeps the first file's energy where it exceeds this file's, "adds" the reverse; both raised by the same gain to -3 dBFS peak |
-| `changes-<label>-lacks.png`, `-adds.png` (or `-residual.png`) | the changes picture with only what that residue file contains kept bright (lacks: lacks + quieter; adds: adds + louder), the rest faint |
+| `<label>-lacks.wav`, `-adds.wav`, `-both.wav` | otherwise: spectral residue (46 ms STFT). "lacks" keeps the first file's energy where it exceeds this file's, "adds" the reverse, "both" is their sum; all raised by the same gain, loudest to -3 dBFS peak |
+| `changes-<label>-lacks.png`, `-adds.png`, `-both.png` (or `-residual.png`) | the changes picture with only what that residue file contains kept bright (lacks: lacks + quieter; adds: adds + louder; both: every change), the rest faint |
 | `layers.json` | everything a page needs to map pixels and time (below) |
 
 Residue audio is 24-bit PCM, so every browser plays it.
